@@ -84,6 +84,15 @@
     color:#ff8a80;padding:40px;font:14px/1.6 ui-monospace,Menlo,monospace;white-space:pre-wrap}
   #fatal b{color:#fff;display:block;font-size:17px;margin-bottom:12px}
   #attr{position:fixed;bottom:4px;right:8px;z-index:9;font-size:10.5px;color:#6f86b5}
+  #dClips{margin:0 0 9px}
+  #dClips .clip{display:block;margin-bottom:4px;padding:6px 10px;background:#0c2a60;
+    border:1px solid var(--border);border-radius:5px;color:#9fc3f5;text-decoration:none;
+    font-size:12.5px;text-align:center;font-weight:700}
+  #dClips .clip:hover{background:#12397f;color:#fff}
+  #dClips .clip.hero{background:linear-gradient(180deg,var(--ev-hi),var(--ev));
+    color:#fff;border-color:var(--amber)}
+  #dClips .clip.hero:hover{filter:brightness(1.15)}
+  #clipNote{font-size:10px;line-height:1.45;color:var(--dim);margin-top:5px}
 </style>
 </head>
 <body>
@@ -98,11 +107,12 @@
 
     <label>Camera</label>
     <div class="row">
-      <button id="camGoal">Behind goal</button>
-      <button id="camSide">Halfway</button>
-      <button id="camTop">Overhead</button>
+      <button id="camGoal">Gwladys St</button>
+      <button id="camMain">Main Stand</button>
+      <button id="camBull">Bullens Rd</button>
     </div>
     <div class="row">
+      <button id="camTop">Overhead</button>
       <button id="camFly">Free roam</button>
       <button id="camReplay">▶ Replay</button>
     </div>
@@ -149,14 +159,18 @@
   <h2 id="dTitle"></h2>
   <div id="dBody">
     <div class="sub" id="dSub"></div>
-    <a id="dVideo" href="#" target="_blank" rel="noopener" style="display:block;margin:0 0 8px;
-      padding:6px 10px;background:#0c2a60;border:1px solid var(--border);border-radius:5px;
-      color:#9fc3f5;text-decoration:none;font-size:12.5px;text-align:center">↗ Search for this goal</a>
+    <div id="dClips">
+      <a class="clip hero" id="dClipVid" href="#" target="_blank" rel="noopener">▶ Watch this goal</a>
+      <a class="clip" id="dClipPL" href="#" target="_blank" rel="noopener">Official match centre</a>
+      <a class="clip" id="dClipBBC" href="#" target="_blank" rel="noopener">BBC match report</a>
+      <a class="clip" id="dClipSearch" href="#" target="_blank" rel="noopener">Search Everton's channel</a>
+      <div id="clipNote"></div>
+    </div>
     <table id="dTable"></table>
   </div>
 </div>
 
-<div id="attr">Data: StatsBomb Open Data (CC BY-NC-SA 4.0)</div>
+<div id="attr">Data: StatsBomb Open Data (CC BY-NC-SA 4.0) · Stadium plan © OpenStreetMap contributors (ODbL)</div>
 
 <script type="importmap">
 { "imports": {
@@ -264,12 +278,18 @@ controls.maxPolarAngle = Math.PI / 2 - 0.02;
 
 // The attacked goal sits at data x=+54.9, which maps to three.js z=-54.9.
 const GX = -PITCH_L / 2;
+// Main Stand sits at data y = +HW, which toThree maps to negative three.js x;
+// Bullens Road is the opposite side. Each seated preset is placed above its
+// own rake and below its roof soffit so the camera is never inside the deck.
+const SW = PITCH_W / 2;
 const CAMS = {
-  // kept inside the gap between goal line and stand: the rake reaches 13 m by
-  // 26 m back, which would put the camera underneath the seating deck
-  goal: {pos: [0, 8.5, GX - 12], tgt: [0, 2.2, GX + 24]},  // behind the net, shots arriving
-  side: {pos: [62, 26, GX + 40], tgt: [0, 3, GX + 8]},     // side-on to the goalmouth
-  top:  {pos: [0, 62, GX + 34], tgt: [0, 0, GX + 22]},     // looking down on the box
+  goal: {pos: [0, 8.5, GX - 12],   tgt: [0, 2.2, GX + 24]},  // Gwladys Street, shots arriving
+  // Kept near the height of the deck opposite: Bullens is only 15.5 m tall,
+  // so a camera up at the Main Stand's Top Balcony looks down on it and the
+  // seating foreshortens into a thin band.
+  main: {pos: [-SW - 17, 11, 6], tgt: [ SW * 0.6, 10, -6]},   // Main Stand square across to the Leitch truss
+  bull: {pos: [ SW + 9.5, 10, 6], tgt: [-SW * 0.6, 14, -6]},  // Bullens Paddock across to the three-tier Main Stand
+  top:  {pos: [0, 62, GX + 34],    tgt: [0, 0, GX + 22]},     // looking down on the box
 };
 function setCam(k) {
   stopFreeRoam();
@@ -283,6 +303,11 @@ scene.add(new THREE.AmbientLight(0x90a8d0, 0.4));
 const sun = new THREE.DirectionalLight(0xcfe0ff, 1.1);
 sun.position.set(60, 120, 40);
 scene.add(sun);
+// Fill from the opposite side, standing in for the roof floodlight gantries;
+// without it every deck facing away from `sun` renders as a flat silhouette.
+const fillLight = new THREE.DirectionalLight(0xbcd2ff, 0.95);
+fillLight.position.set(-70, 90, -50);
+scene.add(fillLight);
 
 // ---------------------------------------------------------------------------
 // Pitch: mown stripes, Laws-accurate markings, goal frames, Goodison stands
@@ -308,6 +333,14 @@ const grassTex = canvasTex(512, 512, g => {
   }
 });
 {
+  const apron = new THREE.Mesh(new THREE.PlaneGeometry(PITCH_W + 130, PITCH_L + 140),
+    new THREE.MeshLambertMaterial({color: 0x1a1d22}));
+  apron.rotation.x = -Math.PI / 2;
+  apron.position.y = -0.06;
+  pitch.add(apron);
+  // The mown stripes belong to the playing surface and its run-off, not to
+  // the concourse: stretching one plane over both left them 11 m wide and out
+  // of register with the goal lines.
   const m = new THREE.Mesh(new THREE.PlaneGeometry(PITCH_W + 14, PITCH_L + 14),
     new THREE.MeshLambertMaterial({color: 0xffffff, map: grassTex}));
   m.rotation.x = -Math.PI / 2;
@@ -391,71 +424,407 @@ function buildGoal(signX) {
 }
 pitch.add(buildGoal(1), buildGoal(-1));
 
-// Goodison Park: four steep, close, boxy stands with the distinctive
-// criss-cross truss on the Bullens Road side
+// ---------------------------------------------------------------------------
+// Goodison Park, as it stood in 2015/16
+//
+// Plan geometry comes from the OpenStreetMap building footprints for the four
+// stands (ways 202299664-7, 507330825) and the pitch polygon (124553995),
+// re-projected into a pitch-aligned frame. Those footprints are the reason the
+// stands here are NOT a symmetric bowl: Goodison's plot is landlocked by
+// Victorian terraces on three sides, so every stand is offset toward the Park
+// End and no two are the same depth. Heights are not in OSM (the outline
+// carries only height=30) and are derived from published stand descriptions:
+// Main ~29 m, Bullens 15.5 m, Gwladys ~17 m, Park End ~16 m.
+//
+// Layout is geographically faithful. Goodison's pitch ran 16.7 degrees true,
+// roughly north-south, so from the Gwladys Street End looking down towards
+// the Park End the three-tier Main Stand (Goodison Road, west) was on your
+// right and the Leitch-trussed Bullens Road Stand (east) on your left.
+//
+//   Gwladys Street End  data x = +HL  two tiers, Leitch 1938, EFC in the
+//                                     lower tier, upturned 1987 roof that
+//                                     wraps round to meet the Bullens roof
+//   Park End            data x = -HL  single-tier cantilever, 1994, EFC
+//                                     across it, front rows below pitch level
+//   Main Stand          data y = +HW  Goodison Road, three tiers, 1971
+//   Bullens Road        data y = -HW  paddock + two tiers, Leitch 1926
+//
+// Corners, which are the thing most models get wrong — Goodison was four
+// discrete stands, not a bowl:
+//   NE Gwladys/Bullens  closed: the 1987 roof runs round and joins
+//   NW Main/Gwladys     open: St Luke the Evangelist is wedged in it
+//   SW Main/Park        filled by the Main Stand's stair core
+//   SE Bullens/Park     open gap; carried the jumbotron from 2000
+//
+// Deliberately absent: corner floodlight pylons (the 1957 towers were replaced
+// by roof gantries in 1970), and a tower or spire on St Luke's (both were
+// designed, neither was ever built). The royal-blue cladding, corner crests
+// and GOODISON lettering people remember are a summer 2016 facelift, after
+// every goal in this data.
+//
+// Plan dimensions are scaled from Goodison's real 100.48 x 68 m pitch onto the
+// StatsBomb normalised 109.73 x 73.15 m pitch the shot coordinates live on
+// (x1.092 along, x1.076 across), so setbacks and depths stay in proportion to
+// the pitch. Scaling the shots the other way would have changed every reported
+// distance, and 25 of these 58 goals were not scored at Goodison anyway.
+// Capacities: 12,664 + 10,546 + 10,611 + 5,750 = 39,571, against a published
+// 39,572 — a one-seat discrepancy every source carries.
 {
   const stands = new THREE.Group();
-  const seatTex = canvasTex(128, 128, g => {
-    g.fillStyle = '#ffffff'; g.fillRect(0, 0, 128, 128);
-    g.fillStyle = 'rgba(0,0,0,.42)';
-    for (let y = 6; y < 128; y += 7) g.fillRect(0, y, 128, 2);
-  }, [50, 1]);
-  const seatMat = new THREE.MeshLambertMaterial({color: 0x24489a, map: seatTex,
-    side: THREE.DoubleSide});
-  const backMat = new THREE.MeshLambertMaterial({color: 0x0c1b36, side: THREE.DoubleSide});
-  const roofMat = new THREE.MeshLambertMaterial({color: 0xb9c4d6, side: THREE.DoubleSide});
   const HL = PITCH_L / 2, HW = PITCH_W / 2;
+  const SA = PITCH_L / 100.48;   // 1.0921 along-pitch, real metres -> data metres
+  const SC = PITCH_W / 68.0;     // 1.0757 across-pitch
 
-  // [along-axis, offset from touchline/goal-line, depth, height]
-  const specs = [
-    {axis: 'side', sign: 1,  len: PITCH_L + 10, gap: 7,  depth: 26, h: 21},
-    {axis: 'side', sign: -1, len: PITCH_L + 10, gap: 7,  depth: 26, h: 21},
-    {axis: 'end',  sign: 1,  len: PITCH_W + 10, gap: 10, depth: 24, h: 19},
-    {axis: 'end',  sign: -1, len: PITCH_W + 10, gap: 10, depth: 24, h: 19},
-  ];
-  for (const s of specs) {
-    const isSide = s.axis === 'side';
-    const base = isSide ? HW + s.gap : HL + s.gap;
-    const mk = (near, far, z0, z1, mat) => {
-      const pts = [];
-      const a = s.len / 2;
-      const q = isSide
-        ? [[-a, s.sign * near, z0], [a, s.sign * near, z0], [a, s.sign * far, z1], [-a, s.sign * far, z1]]
-        : [[s.sign * near, -a, z0], [s.sign * near, a, z0], [s.sign * far, a, z1], [s.sign * far, -a, z1]];
-      const v = q.map(([x, y, z]) => toThree(x, y, z));
-      const geo = new THREE.BufferGeometry().setFromPoints([v[0], v[1], v[2], v[0], v[2], v[3]]);
-      geo.setAttribute('uv', new THREE.Float32BufferAttribute([0,0, 1,0, 1,1, 0,0, 1,1, 0,1], 2));
-      geo.computeVertexNormals();
-      stands.add(new THREE.Mesh(geo, mat));
-    };
-    mk(base, base + s.depth, 1.5, s.h, seatMat);                 // raked seating
-    mk(base + s.depth, base + s.depth, s.h, s.h + 7, backMat);   // back wall
-    mk(base + s.depth + 1, base + 2, s.h + 7, s.h + 6, roofMat); // roof
-  }
-  // Archibald Leitch criss-cross truss, Bullens Road
-  {
-    const tm = new THREE.LineBasicMaterial({color: 0xdfe6f2});
-    const seg = [], y = HW + 7 + 26 + 0.4, z0 = 21 + 0.6, z1 = 21 + 6.4, step = 6;
-    for (let x = -(PITCH_L + 10) / 2; x < (PITCH_L + 10) / 2 - step; x += step) {
-      seg.push(toThree(x, y, z0), toThree(x + step, y, z1));
-      seg.push(toThree(x, y, z1), toThree(x + step, y, z0));
+  // --- stand frames ------------------------------------------------------
+  // `o` is the centre of the front edge at pitch level, `u` runs along the
+  // front, `v` runs back away from the pitch. `u` increases left-to-right as
+  // seen from the middle of the pitch, which keeps lettering the right way
+  // round. u0/u1 are the OSM footprint ends, and they are not symmetric.
+  //
+  // The OSM polygons overlap each other, because adjacent stands shared corner
+  // structure in the real building. Extruded naively as four boxes they
+  // interpenetrate — the Park End rake, 13 m up by its far end, drives
+  // straight through the Main Stand's Family Enclosure. Three of the four
+  // corners need a clamp, and only the offending edge is pulled back, so the
+  // stands keep as much of their measured length as the geometry allows:
+  //   Park End   both ends  -> the side stands' front faces (loses 2 x 8.8 m)
+  //   Gwladys    Main end   -> the Main Stand's front face  (loses 12.2 m)
+  //   Bullens    Gwladys end-> 0.135 m, back to flush with Gwladys' front face
+  // Gwladys keeps its north-east wrap, which is what closes that corner.
+  const MAIN_FACE = HW + 2.8, BULL_FACE = HW + 2.7;
+  const FRAME = {
+    main:    {o: [0,  HW, 0], u: [ 1, 0, 0], v: [0,  1, 0], u0: -84.5,   u1: 66.9, v0: 2.8, v1: 54.4},
+    bullens: {o: [0, -HW, 0], u: [-1, 0, 0], v: [0, -1, 0], u0: -59.065, u1: 84.8, v0: 2.7, v1: 30.3},
+    gwladys: {o: [ HL, 0, 0], u: [0, -1, 0], v: [ 1, 0, 0], u0: -MAIN_FACE, u1: 67.5, v0: 4.2, v1: 48.3},
+    park:    {o: [-HL, 0, 0], u: [0,  1, 0], v: [-1, 0, 0], u0: -BULL_FACE, u1: MAIN_FACE, v0: 7.3, v1: 54.7},
+  };
+  const P = (f, u, v, z) => toThree(
+    f.o[0] + f.u[0] * u + f.v[0] * v,
+    f.o[1] + f.u[1] * u + f.v[1] * v,
+    z);
+
+  // A quad across the full width of a stand, in its local frame. uv runs along
+  // the front in x and up the rake in y. zA must be the LOWER edge: canvas
+  // textures default to flipY, so reversing the pair renders them upside down.
+  const band = (f, vA, zA, vB, zB, mat, uA, uB) => {
+    const u0 = uA === undefined ? f.u0 : uA, u1 = uB === undefined ? f.u1 : uB;
+    const p = [P(f, u0, vA, zA), P(f, u1, vA, zA), P(f, u1, vB, zB), P(f, u0, vB, zB)];
+    const geo = new THREE.BufferGeometry().setFromPoints([p[0], p[1], p[2], p[0], p[2], p[3]]);
+    geo.setAttribute('uv', new THREE.Float32BufferAttribute([0,0, 1,0, 1,1, 0,0, 1,1, 0,1], 2));
+    geo.computeVertexNormals();
+    const m = new THREE.Mesh(geo, mat);
+    stands.add(m);
+    return m;
+  };
+
+  // A stand's end wall, as a trapezoid whose top follows the roof slope, so it
+  // never pokes above the roof or stands in front of the fascia.
+  const endWall = (f, u, vF, zF, vB, zB, mat) => {
+    const p = [P(f, u, vF, 0), P(f, u, vB, 0), P(f, u, vB, zB), P(f, u, vF, zF)];
+    const geo = new THREE.BufferGeometry().setFromPoints([p[0], p[1], p[2], p[0], p[2], p[3]]);
+    geo.computeVertexNormals();
+    stands.add(new THREE.Mesh(geo, mat));
+  };
+
+  // A box placed in a stand's local frame (du along the front, dv back from
+  // the pitch, dz up).
+  const boxAt = (f, u, v, z, du, dv, dz, mat) => {
+    const o = P(f, 0, 0, 0);
+    const U = P(f, 1, 0, 0).sub(o);
+    // makeBasis(U, Y, V) is left-handed for these frames, which would invert
+    // the box's normals and light it from the inside; U x Y is +/-V and keeps
+    // the basis proper, and a box is symmetric so the sign does not matter.
+    const Y = new THREE.Vector3(0, 1, 0);
+    const m = new THREE.Mesh(new THREE.BoxGeometry(1, 1, 1), mat);
+    m.setRotationFromMatrix(new THREE.Matrix4().makeBasis(
+      U, Y, new THREE.Vector3().crossVectors(U, Y)));
+    m.scale.set(du, dz, dv);
+    m.position.copy(P(f, u, v, z));
+    stands.add(m);
+    return m;
+  };
+
+  // --- materials ---------------------------------------------------------
+  const plain = c => new THREE.MeshLambertMaterial({color: c, side: THREE.DoubleSide});
+  const roofGrey  = plain(0x9aa0a6);   // galvanised sheeting, Main and Bullens
+  const roofBlue  = plain(0x1e3c78);   // 1980s blue cladding, Gwladys Street
+  const roofUnder = plain(0x2a3142);
+  const brick     = plain(0x8b5a48);
+  const boards    = plain(0xefeae0);   // Leitch's near-white timber boarding
+  const concrete  = plain(0x8e97a6);
+  const glassMat  = plain(0x16233f);   // the Park End's glazed outer face
+  const darkTrim  = plain(0x121a2e);
+  const trussBlue = new THREE.LineBasicMaterial({color: 0x2f62d8});
+  const lampMat   = new THREE.MeshBasicMaterial({color: 0xfdfbf0});
+
+  // Seat field. Row shadows across, seat backs up the rake.
+  const seatCanvas = (hex) => {
+    const t = canvasTex(64, 64, g => {
+      g.fillStyle = hex; g.fillRect(0, 0, 64, 64);
+      g.fillStyle = 'rgba(0,0,0,.42)';
+      for (let y = 0; y < 64; y += 8) g.fillRect(0, y, 64, 2);
+      g.fillStyle = 'rgba(255,255,255,.08)';
+      for (let x = 0; x < 64; x += 4) g.fillRect(x, 0, 1, 64);
+    });
+    return t;
+  };
+  const SEAT_SRC = seatCanvas('#1b3fa0');
+  const BENCH_SRC = seatCanvas('#2d4c86');   // Lower Bullens kept timber benches
+  // One source canvas, cloned per tier so each gets its own repeat: a repeat
+  // unit is 6 m of seats along the front and 4 m up the rake.
+  const seatMat = (uLen, vLen, src) => {
+    const t = (src || SEAT_SRC).clone();
+    t.needsUpdate = true;
+    t.wrapS = t.wrapT = THREE.RepeatWrapping;
+    t.repeat.set(Math.max(1, Math.round(uLen / 6)), Math.max(1, Math.round(vLen / 4)));
+    return new THREE.MeshLambertMaterial({map: t, side: THREE.DoubleSide});
+  };
+
+  // Letters picked out in white seats. The canvas is sized to the quad's own
+  // aspect (uLen along the front against the slope length up the rake), or the
+  // glyphs come out stretched when the texture is mapped onto it.
+  const seatWordMat = (word, uLen, slopeLen) => {
+    const a = uLen / slopeLen;
+    const H = Math.round(Math.sqrt(1.2e6 / a)), W = Math.round(a * H);
+    const rows = Math.max(6, Math.round(slopeLen / 0.76));   // 0.76 m per row
+    const cols = Math.max(20, Math.round(uLen / 0.48));      // 0.48 m seat pitch
+    const t = canvasTex(W, H, g => {
+      g.fillStyle = '#1b3fa0'; g.fillRect(0, 0, W, H);
+      g.fillStyle = '#e8eaee';
+      g.font = `bold ${Math.round(H * 0.46)}px Helvetica, Arial, sans-serif`;
+      g.textBaseline = 'middle';
+      const chars = [...word], sp = W * 0.014;
+      const total = chars.reduce((acc, c) => acc + g.measureText(c).width + sp, -sp);
+      let x = (W - total) / 2;
+      for (const c of chars) { g.fillText(c, x, H * 0.5); x += g.measureText(c).width + sp; }
+      // Row gaps and seat backs over the lettering, so it reads as white seats
+      // set into the blue rather than paint on a wall.
+      g.fillStyle = 'rgba(0,0,0,.40)';
+      for (let i = 0; i <= rows; i++) g.fillRect(0, Math.round(i * H / rows), W, Math.max(1, H / 260));
+      g.fillStyle = 'rgba(0,0,0,.14)';
+      for (let i = 0; i <= cols; i++) g.fillRect(Math.round(i * W / cols), 0, 1, H);
+    });
+    return new THREE.MeshLambertMaterial({map: t, side: THREE.DoubleSide});
+  };
+
+  // Roof fascia boards, sized to the board's own aspect for the same reason.
+  const fasciaMat = (text, boardW, boardH) => {
+    const W = 4096, H = Math.min(256, Math.max(64, Math.round(W * boardH / boardW)));
+    const t = canvasTex(W, H, g => {
+      g.fillStyle = '#0a1d47'; g.fillRect(0, 0, W, H);
+      g.fillStyle = '#9fc0f2'; g.fillRect(0, H - Math.round(H * 0.05), W, Math.round(H * 0.05));
+      g.fillStyle = '#f3f7ff';
+      g.font = `bold ${Math.round(H * 0.58)}px Helvetica, Arial, sans-serif`;
+      g.textBaseline = 'middle';
+      const chars = [...text], sp = W * 0.004;
+      const total = chars.reduce((acc, c) => acc + g.measureText(c).width + sp, -sp);
+      let x = (W - total) / 2;
+      for (const c of chars) { g.fillText(c, x, H * 0.48); x += g.measureText(c).width + sp; }
+    });
+    return new THREE.MeshLambertMaterial({color: 0xffffff, map: t, side: THREE.DoubleSide});
+  };
+
+  // Roof columns. The Park End is the only one of the four that was
+  // cantilevered and had none; the Bullens grid was the heaviest in the ground
+  // and the Main Stand's were comparatively slim.
+  const columns = (f, v, zTop, n, r) => {
+    for (let i = 0; i < n; i++) {
+      const u = f.u0 + (f.u1 - f.u0) * (i + 0.5) / n;
+      const c = new THREE.Mesh(new THREE.CylinderGeometry(r, r * 1.15, zTop, 6), concrete);
+      c.position.copy(P(f, u, v, zTop / 2));
+      stands.add(c);
     }
-    seg.push(toThree(-(PITCH_L + 10) / 2, y, z1), toThree((PITCH_L + 10) / 2, y, z1));
-    seg.push(toThree(-(PITCH_L + 10) / 2, y, z0), toThree((PITCH_L + 10) / 2, y, z0));
-    stands.add(new THREE.LineSegments(new THREE.BufferGeometry().setFromPoints(seg), tm));
+  };
+
+  // A tier split into three so the middle section can carry seat lettering.
+  const letteredTier = (f, word, half, vA, zA, vB, zB) => {
+    const slope = Math.hypot(vB - vA, zB - zA);
+    band(f, vA, zA, vB, zB, seatMat(-half - f.u0, slope), f.u0, -half);
+    band(f, vA, zA, vB, zB, seatWordMat(word, 2 * half, slope), -half, half);
+    band(f, vA, zA, vB, zB, seatMat(f.u1 - half, slope), half, f.u1);
+  };
+
+  // --- Main Stand, Goodison Road: three tiers, 1971, 12,664 ---------------
+  // Replaced Leitch's 1909 double-decker, which is why this is the one side
+  // without his criss-cross truss. At ~29 m it was the tallest structure in
+  // the ground, tall enough that the corner pylons became unnecessary. Its
+  // rear wall is cut at an angle where Goodison Road slices the plot, so the
+  // footprint runs further towards the Park End than towards Gwladys Street.
+  {
+    const f = FRAME.main, L = f.u1 - f.u0;
+    band(f, f.v0, 0, 6.0, 1.6, concrete);                       // perimeter wall
+    band(f, 6.0, 1.6, 19.0, 8.0, seatMat(L, 14.5));             // Family Enclosure
+    band(f, 19.0, 8.0, 19.0, 10.6, boards);                     // balcony face
+    band(f, 19.0, 10.6, 32.0, 18.0, seatMat(L, 15));            // middle deck
+    band(f, 32.0, 18.0, 32.0, 20.4, darkTrim);                  // the 12 private boxes
+    band(f, 32.0, 20.4, 44.0, 27.0, seatMat(L, 13.7));          // Top Balcony
+    band(f, 44.0, 27.0, 44.0, 29.0, plain(0x18223c));           // rear wall inside
+    band(f, f.v1, 0, f.v1, 29.0, brick);                        // brick outside
+    band(f, 7.5, 26.0, 55.0, 29.0, roofGrey);                   // roof
+    band(f, 7.8, 25.4, 54.6, 28.4, roofUnder);                  // soffit
+    band(f, 7.5, 23.0, 7.5, 26.0, fasciaMat('EVERTON FOOTBALL CLUB', L, 3.0));
+    endWall(f, f.u0, 7.5, 26.0, f.v1, 29.0, brick);
+    endWall(f, f.u1, 7.5, 26.0, f.v1, 29.0, brick);
+    columns(f, 32.0, 25.8, 12, 0.15);                           // slim, front of the Top Balcony
+    for (const s of [-1, 1]) boxAt(f, s * 9.0, 4.4, 1.2, 7.4, 2.4, 2.4, darkTrim);  // dugouts
   }
-  // floodlight pylons at the corners
-  for (const sx of [1, -1]) for (const sy of [1, -1]) {
-    const px = sx * (PITCH_L / 2 + 14), py = sy * (PITCH_W / 2 + 16);
-    const pole = new THREE.Mesh(new THREE.CylinderGeometry(0.4, 0.6, 34, 8),
-      new THREE.MeshLambertMaterial({color: 0x7b8798}));
-    pole.position.copy(toThree(px, py, 17));
-    const head = new THREE.Mesh(new THREE.BoxGeometry(7, 4, 0.6),
-      new THREE.MeshBasicMaterial({color: 0xf0f4fa}));
-    head.position.copy(toThree(px, py, 35));
-    head.lookAt(new THREE.Vector3(0, 10, 0));
-    stands.add(pole, head);
+
+  // --- Bullens Road: paddock + two tiers, Leitch 1926, 10,546 ------------
+  // The criss-cross steel balcony truss is the ground's signature and the only
+  // one of Leitch's two at Goodison to survive: blue steelwork on near-white
+  // timber boarding, doubling as the front handrail. Panel count is a
+  // modelling choice — no source publishes one; a ~1.3 m module reads square
+  // against the 1.3 m band depth, and a structural bay holds three or four.
+  // The roof is the 1963 raise, cantilevered out over the Paddock. Lower
+  // Bullens kept blue-painted wooden bench tip-ups to the end. Away supporters
+  // took the section nearest the Park End, top to bottom.
+  {
+    const f = FRAME.bullens, L = f.u1 - f.u0;
+    band(f, f.v0, 0, 5.5, 1.4, concrete);
+    band(f, 5.5, 1.4, 11.5, 6.0, seatMat(L, 7.6, BENCH_SRC));   // Paddock, timber
+    band(f, 11.5, 6.0, 11.5, 7.0, concrete);                    // riser
+    band(f, 11.5, 7.0, 11.5, 8.3, boards);                      // Leitch boarding
+    letteredTier(f, 'EVERTON', 22.0, 11.5, 8.3, 18.8, 14.0);    // Upper Bullens
+    band(f, 18.8, 14.0, 18.8, 15.5, plain(0x18223c));
+    band(f, f.v1, 0, f.v1, 15.5, brick);
+    band(f, 6.5, 15.0, 30.9, 15.5, roofGrey);                   // 1963 umbrella roof
+    band(f, 6.8, 14.5, 30.5, 15.1, roofUnder);
+    band(f, 6.5, 12.2, 6.5, 15.0, fasciaMat('NIL SATIS NISI OPTIMUM', L, 2.8));
+    endWall(f, f.u0, 6.5, 15.0, f.v1, 15.5, brick);
+    endWall(f, f.u1, 6.5, 15.0, f.v1, 15.5, brick);
+    columns(f, 11.3, 14.8, 15, 0.26);                           // the heavy stanchion grid
+    boxAt(f, 10, 7.6, 11.4, 9.0, 1.8, 1.6, darkTrim);           // TV / commentary gantry
+    // Leitch's criss-cross, hung just in front of the boarding
+    {
+      const seg = [], v = 11.3, z0 = 7.05, z1 = 8.25;
+      const step = 1.3 * SA, n = Math.round(L / step);
+      for (let i = 0; i < n; i++) {
+        const uA = f.u0 + L * i / n, uB = f.u0 + L * (i + 1) / n;
+        seg.push(P(f, uA, v, z0), P(f, uB, v, z1));
+        seg.push(P(f, uA, v, z1), P(f, uB, v, z0));
+        seg.push(P(f, uB, v, z0), P(f, uB, v, z1));
+      }
+      seg.push(P(f, f.u0, v, z0), P(f, f.u1, v, z0));
+      seg.push(P(f, f.u0, v, z1), P(f, f.u1, v, z1));
+      stands.add(new THREE.LineSegments(
+        new THREE.BufferGeometry().setFromPoints(seg), trussBlue));
+    }
   }
+
+  // --- Gwladys Street End: two tiers, Leitch 1938, 10,611 ----------------
+  // The home end, behind the goal every shot in this data attacks. Leitch, but
+  // not the criss-cross: photographs show a plain banded balcony with thin
+  // vertical blue mullions on white boarding, and a uniformly blue upper tier.
+  // EFC was picked out in the LOWER tier only. The 1987 roof is an upturned
+  // inverted slope that rises towards the pitch and wraps round to meet the
+  // Bullens roof, which is why the north-east corner is the one closed corner.
+  {
+    const f = FRAME.gwladys, L = f.u1 - f.u0;
+    band(f, f.v0, 0, 7.0, 1.4, concrete);
+    letteredTier(f, 'EFC', 15.0, 7.0, 1.4, 17.0, 7.4);          // lower tier
+    band(f, 17.0, 7.4, 17.0, 8.7, boards);
+    band(f, 17.0, 8.7, 28.0, 15.0, seatMat(L, 12.7));           // upper tier
+    // This roof is the odd one of the four: it rises towards the pitch, so
+    // anything behind it that reaches the stand's nominal 17 m height pokes
+    // out through it. Take the parapet and end-wall tops off the roof plane.
+    const roofZ = v => 16.5 + (15.2 - 16.5) * (v - 6.0) / (48.9 - 6.0);
+    band(f, 28.0, 15.0, 28.0, roofZ(28.0), plain(0x18223c));
+    band(f, f.v1, 0, f.v1, roofZ(f.v1), brick);
+    band(f, 6.0, 16.5, 48.9, 15.2, roofBlue);                   // upturned 1987 roof
+    band(f, 6.3, 15.9, 48.5, 14.8, roofUnder);
+    band(f, 6.0, 13.7, 6.0, 16.5, fasciaMat('GWLADYS STREET END', L, 2.8));
+    endWall(f, f.u0, 6.0, 16.5, f.v1, roofZ(f.v1), brick);
+    endWall(f, f.u1, 6.0, 16.5, f.v1, roofZ(f.v1), brick);
+    columns(f, 16.8, 16.0, 12, 0.22);
+    // plain vertical mullions, the Gwladys variant of the Leitch band
+    {
+      const seg = [], v = 16.8, z0 = 7.45, z1 = 8.65, step = 1.3 * SC;
+      for (let u = f.u0; u <= f.u1 + 0.01; u += step) seg.push(P(f, u, v, z0), P(f, u, v, z1));
+      seg.push(P(f, f.u0, v, z0), P(f, f.u1, v, z0));
+      seg.push(P(f, f.u0, v, z1), P(f, f.u1, v, z1));
+      stands.add(new THREE.LineSegments(
+        new THREE.BufferGeometry().setFromPoints(seg), trussBlue));
+    }
+  }
+
+  // --- Park End: single-tier cantilever, 1994, 5,750 ---------------------
+  // The only stand of the four with no roof columns and no restricted views.
+  // Its front rows sit below pitch level and the deck climbs to meet the top
+  // of the Upper Bullens seats, so it reads low only because nothing sits
+  // above it. Large glazed outer face. EFC across the single tier.
+  {
+    const f = FRAME.park, L = f.u1 - f.u0;
+    letteredTier(f, 'EFC', 15.0, f.v0, -1.2, 31.0, 14.0);
+    band(f, 31.0, 14.0, 31.0, 16.0, plain(0x18223c));
+    band(f, f.v1, 0, f.v1, 16.0, glassMat);                     // glazed outer face
+    band(f, 8.0, 15.5, 55.3, 16.0, roofGrey);                   // cantilever, no columns
+    band(f, 8.3, 15.0, 54.9, 15.6, roofUnder);
+    band(f, 8.0, 12.7, 8.0, 15.5, fasciaMat('PARK END', L, 2.8));
+    endWall(f, f.u0, 8.0, 15.5, f.v1, 16.0, brick);
+    endWall(f, f.u1, 8.0, 15.5, f.v1, 16.0, brick);
+    boxAt(f, 0, 10.5, 12.2, 13.0, 0.7, 3.4, darkTrim);          // scoreboard
+  }
+
+  // --- south-west stair core and south-east jumbotron --------------------
+  // The Main Stand's stair core fills the Park End corner; the Bullens/Park
+  // corner stayed an open gap and carried the jumbotron from 2000.
+  boxAt(FRAME.main, FRAME.main.u0 - 11, 28, 10, 20, 40, 20, brick);
+  boxAt(FRAME.park, FRAME.park.u0 + 4, 9.5, 12.5, 9.0, 0.6, 5.2, darkTrim);
+
+  // --- floodlights -------------------------------------------------------
+  // Gantry-mounted along the front roof edge of all four stands, the dense
+  // runs on the Main Stand and Bullens Road. The four 185 ft corner pylons of
+  // 1957 were gone by the mid-1970s.
+  for (const [key, v, z, step] of [['main', 7.1, 22.4, 6.0], ['bullens', 6.1, 11.6, 6.0],
+                                   ['gwladys', 5.6, 13.1, 9.0], ['park', 7.6, 12.1, 9.0]]) {
+    const f = FRAME[key];
+    for (let u = f.u0 + 6; u <= f.u1 - 6; u += step) {
+      const lamp = boxAt(f, u, v, z, step * 0.5, 0.3, 0.4, lampMat);
+      lamp.layers.enable(CFG.bloomLayer);
+    }
+  }
+
+  // --- outer wall --------------------------------------------------------
+  // Seen only through the open corners, where it stands in for the backs of
+  // the stands and the terraced streets behind them. Kept below the lowest
+  // roof so it never breaks a skyline from inside the bowl.
+  {
+    const X = HL + 62, Y = HW + 58, Z = 13;
+    const w = (ax, ay, bx, by) => {
+      const p = [toThree(ax, ay, 0), toThree(bx, by, 0), toThree(bx, by, Z), toThree(ax, ay, Z)];
+      const geo = new THREE.BufferGeometry().setFromPoints([p[0], p[1], p[2], p[0], p[2], p[3]]);
+      geo.computeVertexNormals();
+      stands.add(new THREE.Mesh(geo, brick));
+    };
+    w( X, -Y,  X,  Y); w(-X, -Y, -X,  Y);
+    w(-X,  Y,  X,  Y); w(-X, -Y,  X, -Y);
+  }
+
+  // --- St Luke the Evangelist -------------------------------------------
+  // Wedged into the Goodison Road/Gwladys Street corner, enclosed on two sides
+  // by the ground and only yards from the corner flag, which is why that
+  // corner was never filled in. Everton offered to pay for its removal and was
+  // refused. A tower and a spire were both designed; neither was ever built,
+  // so this is a plain nave with a pitched roof. Eaves and ridge heights are
+  // estimates — OSM carries no height for it.
+  {
+    const church = new THREE.Group();
+    const stone = plain(0x8d7a64), slate = plain(0x39414f);
+    const LEN = 17.5 * SA, WID = 38.3 * SC;      // axis-aligned with the stadium
+    const nave = new THREE.Mesh(new THREE.BoxGeometry(WID, 7.0, LEN), stone);
+    nave.position.set(0, 3.5, 0);
+    church.add(nave);
+    const slope = Math.hypot(WID / 2, 4.0);
+    for (const s of [-1, 1]) {
+      const sl = new THREE.Mesh(new THREE.BoxGeometry(slope, 0.4, LEN), slate);
+      sl.position.set(s * WID / 4, 9.0, 0);
+      sl.rotation.z = -s * Math.atan2(4.0, WID / 2);
+      church.add(sl);
+    }
+    church.position.copy(toThree(73.4 * SA, 68.0 * SC, 0));   // clear of the perimeter wall
+    stands.add(church);
+  }
+
   pitch.add(stands);
 }
 
@@ -524,7 +893,7 @@ function showFreeze(g) {
 // ---------------------------------------------------------------------------
 const bloomLayerTest = new THREE.Layers();
 bloomLayerTest.set(CFG.bloomLayer);
-const darkMat = new THREE.MeshBasicMaterial({color: 0x000000});
+const darkMat = new THREE.MeshBasicMaterial({color: 0x000000, side: THREE.DoubleSide});
 const matCache = new Map();
 const bloomComposer = new EffectComposer(renderer);
 bloomComposer.renderToScreen = false;
@@ -797,7 +1166,8 @@ bind('fSeason', 'season'); bind('fPlayer', 'player'); bind('fOpp', 'opp');
 bind('fVenue', 'venue'); bind('fBody', 'body'); bind('fPattern', 'pattern');
 $('fFreeze').addEventListener('change', () => { if (state.sel) showFreeze(state.sel.userData.g); else freezeGroup.clear(); });
 $('camGoal').addEventListener('click', () => setCam('goal'));
-$('camSide').addEventListener('click', () => setCam('side'));
+$('camMain').addEventListener('click', () => setCam('main'));
+$('camBull').addEventListener('click', () => setCam('bull'));
 $('camTop').addEventListener('click', () => setCam('top'));
 $('camFly').addEventListener('click', () => fly.on ? stopFreeRoam() : startFreeRoam());
 $('camReplay').addEventListener('click', () => replay ? stopReplay() : startReplay());
@@ -813,11 +1183,46 @@ const raycaster = new THREE.Raycaster();
 const pointer = new THREE.Vector2();
 let downXY = null;
 
+// Match links.
+//
+// pl_match_url, bbc_report_url and clip_url are resolved once in pipeline.py
+// and committed — see the note above MATCH_LINKS there for why a per-goal
+// clip cannot be resolved automatically for these seasons. Only three
+// matches have a hand-verified Everton upload, so most goals fall back to a
+// channel-scoped search. That search is deliberately phrased as scoreline
+// plus full date: tested on real fixtures the official upload came back
+// first, where a player-name query returned only compilations.
+const MONTHS = ['January', 'February', 'March', 'April', 'May', 'June', 'July',
+                'August', 'September', 'October', 'November', 'December'];
+
+function channelSearch(g) {
+  const [y, m, d] = (g.date || '').split('-').map(Number);
+  const when = (y && m && d) ? `${d} ${MONTHS[m - 1]} ${y}` : (g.season || '');
+  const q = `${g.home_team} ${g.score || ''} ${g.away_team} ${when} highlights`;
+  return 'https://www.youtube.com/@everton/search?query=' +
+    encodeURIComponent(q.replace(/\s+/g, ' ').trim());
+}
+
+function setLink(id, href, label) {
+  const a = $(id);
+  if (!href) { a.style.display = 'none'; return; }
+  a.style.display = 'block';
+  a.href = href;
+  if (label) a.textContent = label;
+}
+
 function showDetail(g) {
   $('dTitle').textContent = g.player || 'Own goal';
   $('dSub').textContent = `${g.date} · ${g.home_team} v ${g.away_team} · ${g.minute}'`;
-  const q = encodeURIComponent(`${g.player} goal Everton ${g.opponent} ${g.date.slice(0, 4)}`);
-  $('dVideo').href = `https://www.youtube.com/results?search_query=${q}`;
+  setLink('dClipVid', g.clip_url,
+    g.clip_url ? `▶ Watch this goal — ${g.home_team} ${g.score} ${g.away_team}` : null);
+  setLink('dClipPL', g.pl_match_url, 'Official match centre');
+  setLink('dClipBBC', g.bbc_report_url, 'BBC match report');
+  setLink('dClipSearch', channelSearch(g), "Search Everton's channel");
+  $('clipNote').textContent = g.clip_url
+    ? 'Everton uploaded highlights for this match. The clip covers the whole game, not this goal alone.'
+    : 'No public archive carries per-goal video from these seasons, so this is '
+      + 'a search of Everton\u2019s own channel rather than a link that might be dead.';
   const rows = [
     ['Competition', `${g.competition} ${g.season}`],
     ['Venue', g.venue || (g.is_home ? 'Goodison Park' : 'away')],

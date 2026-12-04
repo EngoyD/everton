@@ -15,6 +15,7 @@ Run:  python3 pipeline.py
 import http.client
 import json
 import math
+import re
 import sys
 import time
 import urllib.error
@@ -200,6 +201,82 @@ def build_trajectory(start_m, end_m, shot: dict, cfg):
 # ---------------------------------------------------------------------------
 # Extraction
 # ---------------------------------------------------------------------------
+# ---------------------------------------------------------------------------
+# Match links
+#
+# There is no free, keyless way to resolve a per-goal video clip for these
+# seasons, and there never will be: in 2015/16 UK near-live clip rights sat
+# with the broadcasters and rights holders were barred from publishing
+# highlights online before midnight, so no public per-match archive was ever
+# built. TheSportsDB returns a null strVideo for every 2015/16 Premier League
+# fixture. The Premier League's own archive now reaches back to 1992/93 but
+# sits behind a sign-in and its video ids are not derivable from the page.
+#
+# So the links below are resolved once, here, and committed. Nothing is
+# fetched at render time and nothing can rot silently.
+#
+#   opta  the Opta game id in premierleague.com/en/match/{id}. All 28 were
+#         verified by fetching the page and checking the title names both
+#         clubs, in the right order, in the right season: 0 mismatches.
+#   bbc   the BBC Sport report id, parsed from the Wikipedia season article's
+#         {{Football box collapsible}} templates. 26 of 28 — there is nothing
+#         for 2003/04, whose article carries no report links at all.
+#   clip  a hand-verified Everton YouTube upload, where one exists. Only three
+#         do. These are NOT auto-matched: a strict scoreline-and-club filter
+#         hits the wrong season often enough to be useless, because scorelines
+#         repeat (EVERTON 3-1 CHELSEA is both 2015 and 2019). Each was checked
+#         by eye and then by oembed. 1yP0Whs9R_M returns 401 from oembed, which
+#         means embedding is disabled, not that the video is gone — we link out
+#         rather than embed, so it is fine. Only a 400 is a dead id.
+#
+# Run `python3 pipeline.py --check-links` to re-validate every URL.
+MATCH_LINKS = {
+    "2003-08-16": (3080, None, None),
+    "2004-01-07": (3901, None, None),
+    "2015-08-08": (803170, "33744642", None),
+    "2015-08-15": (803175, "33832170", "KhOGyNFaxuk"),
+    "2015-09-12": (803204, "34160707", "1yP0Whs9R_M"),
+    "2015-09-28": (803227, "34311167", "Bvvf-xerVhI"),
+    "2015-10-04": (803233, "34372497", None),
+    "2015-10-24": (803254, "34558443", None),
+    "2015-11-01": (803270, "34630289", None),
+    "2015-11-07": (803274, "34686366", None),
+    "2015-11-21": (803283, "34818235", None),
+    "2015-11-28": (803294, "34887539", None),
+    "2015-12-07": (803304, "34960773", None),
+    "2015-12-12": (803314, "35014112", None),
+    "2015-12-19": (803325, "35078549", None),
+    "2015-12-26": (803334, "35139941", None),
+    "2015-12-28": (803349, "35148469", None),
+    "2016-01-03": (803361, "35155491", None),
+    "2016-01-16": (803374, "35270645", None),
+    "2016-02-03": (803401, "35416325", None),
+    "2016-02-06": (803404, "35447704", None),
+    "2016-03-01": (803434, "35637723", None),
+    "2016-03-05": (803451, "35675847", None),
+    "2016-04-09": (803485, "35949298", None),
+    "2016-04-16": (803496, "36003812", None),
+    "2016-04-30": (803513, "36118581", None),
+    "2016-05-07": (803524, "36176623", None),
+    "2016-05-15": (803538, "36240381", None),
+}
+
+PL_MATCH = "https://www.premierleague.com/en/match/{}"
+BBC_REPORT = "https://www.bbc.co.uk/sport/football/{}"
+YT_WATCH = "https://www.youtube.com/watch?v={}"
+
+
+def match_links(date):
+    """(match-centre URL, BBC report URL or None, clip URL or None)."""
+    row = MATCH_LINKS.get(date)
+    if not row:
+        return None, None, None
+    opta, bbc, clip = row
+    return (PL_MATCH.format(opta),
+            BBC_REPORT.format(bbc) if bbc else None,
+            YT_WATCH.format(clip) if clip else None)
+
+
 def extract_goals(cfg):
     pairs = find_everton_matches(cfg)
     if not pairs:
@@ -215,6 +292,8 @@ def extract_goals(cfg):
         away = m["away_team"]["away_team_name"]
         is_home = home == cfg["team"]
         scoreline_total += m["home_score"] if is_home else m["away_score"]
+        score = f'{m["home_score"]}-{m["away_score"]}'
+        pl_url, bbc_url, clip_url = match_links(m["match_date"])
 
         try:
             events = fetch_json(f"{cfg['base_url']}/events/{mid}.json",
@@ -276,6 +355,13 @@ def extract_goals(cfg):
                     "x": p[0], "y": p[1],
                 })
 
+            if pl_url is None:
+                raise RuntimeError(
+                    f'Everton scored on {m["match_date"]} ({home} v {away}) but '
+                    f'MATCH_LINKS has no row for that date. Add one (see the note '
+                    f'above the table) rather than shipping a goal with no way to '
+                    f'look it up.')
+
             goals.append({
                 "id": f"{mid}-{e['id'][:8]}",
                 "match_id": mid,
@@ -287,6 +373,10 @@ def extract_goals(cfg):
                 "opponent": away if is_home else home,
                 "venue": (m.get("stadium") or {}).get("name"),
                 "is_home": is_home,
+                "score": score,
+                "pl_match_url": pl_url,
+                "bbc_report_url": bbc_url,
+                "clip_url": clip_url,
                 "minute": e["minute"],
                 "second": e.get("second", 0),
                 "period": e.get("period"),
@@ -389,5 +479,117 @@ def main():
           f"across {len(seasons)} season(s)")
 
 
+
+def url_or(why):
+    return "" if not why else f"[{why}] "
+
+
+def channel_base():
+    """The YouTube channel-search base the viewer actually links to.
+
+    Read out of goals.html rather than duplicated here, so the two cannot
+    drift apart. That URL is the only video link for most goals, so a dead
+    handle matters more than any single clip.
+    """
+    html = (Path(__file__).parent / "goals.html").read_text(encoding="utf-8")
+    m = re.search(r"'(https://www\.youtube\.com/@[^/']+)/search", html)
+    return m.group(1) if m else None
+
+
+def season_label(date):
+    """'2015-08-23' -> '2015/2016', matching premierleague.com page titles."""
+    y, mo = int(date[:4]), int(date[5:7])
+    return f"{y}/{y + 1}" if mo >= 7 else f"{y - 1}/{y}"
+
+
+def check_links():
+    """Re-validate every committed match link. Exit non-zero on a dead one."""
+
+    def fetch(url):
+        """(status, body) — body is '' on any non-200."""
+        req = urllib.request.Request(url, method="GET",
+                                     headers={"User-Agent": "Mozilla/5.0"})
+        try:
+            with urllib.request.urlopen(req, timeout=30) as r:
+                return r.status, r.read().decode("utf-8", "replace")
+        except urllib.error.HTTPError as e:
+            return e.code, ""
+        # IncompleteRead is an HTTPException, not an OSError: a truncated body
+        # would otherwise kill the whole run instead of flagging one link.
+        except (OSError, http.client.HTTPException) as e:
+            return f"network: {e}", ""
+
+    def head(url):
+        return fetch(url)[0]
+
+    def match_ok(url, date):
+        """premierleague.com answers 200 for ANY match id, serving a shell page
+        with no <title>. Status alone can never fail, so check the title: it
+        reads '<home> vs <away> Match Preview & Report | <season> | Premier
+        League', which pins both the season and that Everton were playing."""
+        code, body = fetch(url)
+        if code in (429, 500, 502, 503, 504):
+            time.sleep(20)                     # transient, not a dead id
+            code, body = fetch(url)
+        if code != 200:
+            return code, (f"rate-limited or server error: HTTP {code}"
+                          if code in (429, 500, 502, 503, 504) else f"HTTP {code}")
+        m = re.search(r"<title[^>]*>(.*?)</title>", body, re.S | re.I)
+        title = (m.group(1).strip() if m else "")
+        if not title:
+            return code, "no <title> — dead match id"
+        want = season_label(date)
+        if want not in title:
+            return code, f"season {want} not in title: {title!r}"
+        if "Everton" not in title:
+            return code, f"Everton not in title: {title!r}"
+        return code, None
+
+    dead = []
+
+    base = channel_base()
+    if not base:
+        dead.append(("-", "channel", "goals.html", "no channel URL found"))
+    else:
+        code = head(base)
+        print(f"{'base':10} chan  {code} {base}")
+        if code != 200:
+            dead.append(("-", "channel", base, code))
+    for date in sorted(MATCH_LINKS):
+        pl_url, bbc_url, clip_url = match_links(date)
+        code, why = match_ok(pl_url, date)
+        print(f"{date} match {code} {url_or(why)}{pl_url}")
+        if why:
+            dead.append((date, "match", pl_url, why))
+        time.sleep(3)              # premierleague.com starts 429ing below ~2s
+        if bbc_url:
+            code = head(bbc_url)
+            print(f"{date} bbc   {code} {bbc_url}")
+            if code != 200:
+                dead.append((date, "bbc", bbc_url, code))
+            time.sleep(3)
+        if clip_url:
+            vid = clip_url.rsplit("=", 1)[-1]
+            code = head("https://www.youtube.com/oembed?url=https%3A//www.youtube.com"
+                        f"/watch%3Fv%3D{vid}&format=json")
+            print(f"{date} clip  {code} {clip_url}")
+            # 401 means embedding is disabled, not that the video is gone, and
+            # we link out rather than embed. Only 400 is a dead id.
+            if code not in (200, 401):
+                dead.append((date, "clip", clip_url, code))
+            time.sleep(1)
+
+    if dead:
+        print(f"\n{len(dead)} DEAD LINK(S):", file=sys.stderr)
+        for d in dead:
+            print("  ", d, file=sys.stderr)
+        sys.exit(1)
+    print(f"\nAll links live across {len(MATCH_LINKS)} matches "
+          f"(titles checked, channel base {base}).")
+
+
 if __name__ == "__main__":
-    main()
+    if "--check-links" in sys.argv:
+        check_links()
+    else:
+        main()
