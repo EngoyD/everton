@@ -93,10 +93,16 @@
     color:#fff;border-color:var(--amber)}
   #dClips .clip.hero:hover{filter:brightness(1.15)}
   #clipNote{font-size:10px;line-height:1.45;color:var(--dim);margin-top:5px}
+  #boot{position:fixed;inset:0;display:none;flex-direction:column;align-items:center;
+    justify-content:center;gap:10px;z-index:40;font:600 15px/1.4 system-ui,sans-serif;
+    letter-spacing:.06em;color:#cfe0ff;background:#060a12;text-transform:uppercase}
+  #boot span{font:400 11.5px/1.5 system-ui,sans-serif;letter-spacing:.02em;
+    text-transform:none;color:#7f93b4}
 </style>
 </head>
 <body>
 <div id="fatal"></div>
+<div id="boot">Building Goodison Park<span>brick, seating and turf are generated in the browser</span></div>
 
 <div id="hud" class="panel">
   <h1 id="hudHeader"><span class="badge">EFC</span><span id="hudTitle">Everton Goals</span>
@@ -261,14 +267,61 @@ document.getElementById('note').textContent =
 // ---------------------------------------------------------------------------
 // Scene
 // ---------------------------------------------------------------------------
-const renderer = new THREE.WebGLRenderer({antialias: true});
+const renderer = new THREE.WebGLRenderer({antialias: true, powerPreference: 'high-performance'});
 renderer.setSize(innerWidth, innerHeight);
 renderer.setPixelRatio(Math.min(devicePixelRatio, 2));
+// Without tone mapping every lit surface clips to its flat albedo and the
+// whole model reads as coloured card. OutputPass at the end of the composer
+// chain is what actually applies these.
+renderer.toneMapping = THREE.ACESFilmicToneMapping;
+renderer.toneMappingExposure = 1.05;
+renderer.outputColorSpace = THREE.SRGBColorSpace;
+renderer.shadowMap.enabled = true;
+renderer.shadowMap.type = THREE.PCFSoftShadowMap;
 document.body.appendChild(renderer.domElement);
 
 const scene = new THREE.Scene();
-scene.background = new THREE.Color(0x01060f);
-scene.fog = new THREE.FogExp2(0x01060f, 0.0022);
+
+// --- sky -------------------------------------------------------------------
+// A flat black background gives nothing for the roofline to read against and
+// no environment light for the standard materials. This is an equirectangular
+// night gradient: deep blue overhead, sodium spill from the city at the
+// horizon, used as both the background and the environment map.
+const skyTex = (() => {
+  const c = document.createElement('canvas');
+  c.width = 1024; c.height = 512;
+  const g = c.getContext('2d');
+  const grad = g.createLinearGradient(0, 0, 0, 512);
+  grad.addColorStop(0.00, '#05080f');
+  grad.addColorStop(0.42, '#0a1324');
+  grad.addColorStop(0.60, '#152034');
+  grad.addColorStop(0.74, '#2b2f3a');
+  grad.addColorStop(0.84, '#43372f');
+  grad.addColorStop(1.00, '#0b0d12');
+  g.fillStyle = grad; g.fillRect(0, 0, 1024, 512);
+  // A few warmer pools where a floodlit ground throws light back into the haze.
+  for (let i = 0; i < 7; i++) {
+    const x = (i + 0.5) * 1024 / 7 + (Math.random() - 0.5) * 60;
+    const r = g.createRadialGradient(x, 400, 0, x, 400, 150);
+    r.addColorStop(0, 'rgba(255,186,110,0.17)');
+    r.addColorStop(1, 'rgba(255,186,110,0)');
+    g.fillStyle = r; g.fillRect(x - 150, 250, 300, 262);
+  }
+  // Stars, thinning toward the horizon haze.
+  for (let i = 0; i < 700; i++) {
+    const y = Math.pow(Math.random(), 1.7) * 300;
+    g.fillStyle = `rgba(255,255,255,${(0.10 + Math.random() * 0.45) * (1 - y / 320)})`;
+    g.fillRect(Math.random() * 1024, y, 1, 1);
+  }
+  const t = new THREE.CanvasTexture(c);
+  t.mapping = THREE.EquirectangularReflectionMapping;
+  t.colorSpace = THREE.SRGBColorSpace;
+  return t;
+})();
+scene.background = skyTex;
+scene.environment = skyTex;
+scene.environmentIntensity = 0.80;
+scene.fog = new THREE.FogExp2(0x0d1522, 0.0016);
 
 const camera = new THREE.PerspectiveCamera(55, innerWidth / innerHeight, 0.3, 2000);
 const controls = new OrbitControls(camera, renderer.domElement);
@@ -287,8 +340,16 @@ const CAMS = {
   // Kept near the height of the deck opposite: Bullens is only 15.5 m tall,
   // so a camera up at the Main Stand's Top Balcony looks down on it and the
   // seating foreshortens into a thin band.
-  main: {pos: [-SW - 17, 11, 6], tgt: [ SW * 0.6, 10, -6]},   // Main Stand square across to the Leitch truss
-  bull: {pos: [ SW + 9.5, 10, 6], tgt: [-SW * 0.6, 14, -6]},  // Bullens Paddock across to the three-tier Main Stand
+  // controls.maxPolarAngle clamps the camera to at or above its target, so a
+  // preset whose target sits higher than its position gets LIFTED to satisfy
+  // it. That is what put the Bullens camera at 15.4 m, inside its own roof,
+  // with the underside of the sheeting filling the lower half of the frame.
+  // Both targets now sit below their camera.
+  main: {pos: [-SW - 17, 12, 6], tgt: [ SW * 0.6, 7, -6]},    // Main Stand square across to the Leitch truss
+  // Bullens also has to clear its own fascia board, which hangs at 12.2-15.0 m
+  // only 6.5 m back from the front edge: at 12 m the camera was three metres
+  // behind 'NIL SATIS NISI OPTIMUM' and saw nothing else.
+  bull: {pos: [ SW + 8, 9, 6], tgt: [-SW * 0.6, 6, -6]},      // Bullens Paddock across to the three-tier Main Stand
   top:  {pos: [0, 62, GX + 34],    tgt: [0, 0, GX + 22]},     // looking down on the box
 };
 function setCam(k) {
@@ -298,16 +359,3375 @@ function setCam(k) {
   controls.update();
 }
 
-scene.add(new THREE.HemisphereLight(0x8fa9d8, 0x0a1a10, 1.0));
-scene.add(new THREE.AmbientLight(0x90a8d0, 0.4));
-const sun = new THREE.DirectionalLight(0xcfe0ff, 1.1);
-sun.position.set(60, 120, 40);
-scene.add(sun);
-// Fill from the opposite side, standing in for the roof floodlight gantries;
-// without it every deck facing away from `sun` renders as a flat silhouette.
-const fillLight = new THREE.DirectionalLight(0xbcd2ff, 0.95);
-fillLight.position.set(-70, 90, -50);
-scene.add(fillLight);
+// Night rig. The old setup was two flat directional lights at near-daylight
+// strength, which lit every face evenly and killed all depth. At Goodison the
+// floodlight gantries ran the length of each roof, so the pitch is lit from
+// four high corners with hard-edged pools and the stands fall away into the
+// dark. Lighting is physical: a spot at ~55 m needs candela in the thousands.
+scene.add(new THREE.HemisphereLight(0x33486f, 0x0a0f14, 0.90));
+
+const flood = new THREE.Group();
+scene.add(flood);
+// Goodison's 1957 corner pylons were gone by the mid-1970s; from then on the
+// lamps ran along the front roof edge of all four stands, which is where the
+// lamp boxes sit in this model. Four corner spots put a hot pool in the middle
+// of the pitch and left both goalmouths dark, so this is a gantry rig: four
+// heads down each long roof, three across each end. Heights and offsets match
+// the lamp runs below.
+//
+// The intensities are deliberately uneven. A rig that is exactly symmetric in
+// both axes cancels the specular cue that makes mown stripes visible — the two
+// halves of every band light identically — so no amount of normal-map tilt in
+// the turf can recover it. A real ground is never that even.
+const FLOOD_RIG = [];
+// [three.js x, height, inward sign] for the Main Stand and Bullens Road roofs
+[[-43.7, 22.4, 1], [42.7, 11.6, -1]].forEach(([x, y, sgn]) => {
+  [-48, -18, 18, 48].forEach((z, i) => FLOOD_RIG.push(
+    {x, y, z, tx: sgn * 18, tz: z * 0.45, i: 3250 * (0.86 + 0.10 * i), cast: i === 1}));
+});
+// [three.js z, height, inward sign] for the Gwladys Street and Park ends
+[[-60.5, 13.1, 1], [62.5, 12.1, -1]].forEach(([z, y, sgn]) => {
+  [-20, 0, 20].forEach((x, i) => FLOOD_RIG.push(
+    {x, y, z, tx: x * 0.45, tz: sgn * 22, i: 2875 * (0.90 + 0.08 * i), cast: i === 1}));
+});
+// Only four heads cast: a shadow map per lamp would cost 14 depth passes a
+// frame for shadows that land on top of each other anyway.
+FLOOD_RIG.forEach(r => {
+  const sp = new THREE.SpotLight(0xfff2db, r.i, 230, 0.95, 0.75, 2);
+  sp.position.set(r.x, r.y, r.z);
+  sp.target.position.set(r.tx, 0, r.tz);
+  if (r.cast) {
+    sp.castShadow = true;
+    sp.shadow.mapSize.set(2048, 2048);
+    sp.shadow.camera.near = 8;
+    sp.shadow.camera.far = 200;
+    // Thin double-sided quads make up most of the model; without these the
+    // decks self-shadow into stripes.
+    sp.shadow.bias = -0.0006;
+    sp.shadow.normalBias = 0.05;
+  }
+  flood.add(sp, sp.target);
+});
+// Goodison sat in terraced streets and the floodlights all point inward, so
+// without this the whole exterior renders as one black mass in free roam.
+// Sodium streetlights at the corners of the block, cheap and shadowless.
+{
+  const R1 = PITCH_W / 2 + 96, R2 = PITCH_L / 2 + 88;
+  for (const [x, z] of [[R1, R2], [-R1, R2], [R1, -R2], [-R1, -R2],
+                        [R1, 0], [-R1, 0], [0, R2], [0, -R2]]) {
+    const l = new THREE.PointLight(0xffa94d, 850, 190, 2);
+    l.position.set(x, 9, z);
+    scene.add(l);
+  }
+}
+
+// A very soft top-down wash so nothing in the bowl goes fully black, and the
+// deck faces turned away from every gantry still read.
+const skyWash = new THREE.DirectionalLight(0x9fb6e0, 0.50);
+skyWash.position.set(-40, 150, 30);
+scene.add(skyWash);
+
+// ---------------------------------------------------------------------------
+// Procedural PBR surface generators
+//
+// Flat colours on correct geometry read as coloured card. These build the
+// albedo / normal / roughness maps the standard materials need: mown turf,
+// moulded seat decks, Victorian stock brick, trapezoidal roof sheeting, and
+// the pitch dressing (goal frames and nets, hoardings, dugouts, flags).
+// All are pure functions with no load-time side effects; they are called
+// once at scene construction.
+// ---------------------------------------------------------------------------
+// ===== procedural surface generator: turf =====
+// ---------------------------------------------------------------------------
+// turfMaps — procedural colour / normal / roughness maps for the playing
+// surface. Non-tiling: one texture spans the pitch plus its run-off, so every
+// feature sits at its real metric position.
+//
+// Texture frame:  u -> across the pitch (three.js +x),  v -> along the pitch,
+// goal to goal. Mow bands therefore vary with v and each band spans the full
+// width, which is how Goodison was cut.
+//
+// Where the stripe contrast lives, and why. This scene's rig is four spots at
+// [+/-PITCH_W*0.46, +/-PITCH_L*0.40] aimed inward: mirror-symmetric in both x
+// and z. Summed over a light set like that, the irradiance on a surface whose
+// normal is tilted by +t is identical to the irradiance on one tilted by -t,
+// for ANY in-plane t — negating the tilt is the same as mirroring the rig,
+// which maps it onto itself. A constant per-band tilt therefore yields 0%
+// stripe contrast down the centre line (where two of the camera presets look)
+// and ~30% at the touchlines, which reads as corrugated ground rather than
+// mow bands. So the lay direction is carried here by, in order of weight:
+//   1. alternating albedo;
+//   2. alternating ROUGHNESS — it widens or narrows the specular lobe instead
+//      of turning the normal, so a mirrored rig does not cancel it, and it is
+//      what flips the sheen as the camera moves;
+//   3. per-band modulation of the fine blade-normal amplitude — a change in
+//      the variance of the normals, not in their mean, so again not cancelled;
+//   4. a small residual mean tilt (layTilt 0.12, ~6 deg) for grazing light.
+// Raising layTilt back toward 0.30 only pays off if the rig's x/z symmetry is
+// broken first (per-gantry intensity jitter is the honest way to do that).
+// ---------------------------------------------------------------------------
+function turfMaps(opts) {
+  const o = opts || {};
+  const pitchW = o.pitchW === undefined ? 73.15 : o.pitchW;   // across, metres
+  const pitchL = o.pitchL === undefined ? 109.73 : o.pitchL;  // goal to goal
+  const margin = o.margin === undefined ? 7 : o.margin;       // run-off per side
+  const bandN  = Math.max(2, Math.round(o.bandCount === undefined ? 16 : o.bandCount));
+  const wearAmt = _turfClamp(o.wear === undefined ? 0.5 : o.wear, 0, 1.5);
+  // Only the colour map needs 2048. The normal and roughness maps carry
+  // nothing finer than the 0.34 m blade clump, which still has ~2.8 texels
+  // per cell at 1024, so 2048/1024/1024 is 25 MB of typed array against
+  // 48 MB for three at 2048 — and the finest tap is Nyquist-weighted below.
+  const NC = _turfPot(o.size === undefined ? 2048 : o.size);        // colour
+  const ND = _turfPot(o.detailSize === undefined ? 1024 : o.detailSize);
+  const layTilt = (o.layTilt === undefined ? 0.12 : o.layTilt) * (o.layFlip ? -1 : 1);
+  const techSide = (o.techSide === undefined ? -1 : o.techSide) < 0 ? -1 : 1;
+
+  const rnd = _turfRng(o.seed === undefined ? 1878 : o.seed);
+  const LF = _turfLattice(512, rnd), LM = _turfLattice(256, rnd), LC = _turfLattice(256, rnd);
+
+  const halfW = pitchW / 2, halfL = pitchL / 2;
+  const spanA = pitchW + 2 * margin, spanB = pitchL + 2 * margin;
+  const bandW = pitchL / bandN, invBandW = 1 / bandW;
+  const soft = 0.5;                                      // band-edge blend, metres
+
+  // Mid-tone albedos. Wear contrast still lives in the normal and roughness
+  // maps; the band contrast cannot, for the reason in the header, so the
+  // stripe carries 0.105 of albedo swing (~18% peak-to-peak in sRGB) and
+  // 0.095 of roughness swing.
+  const GR = 0.255, GG = 0.388, GB = 0.212;   // healthy turf   #416336
+  const DR = 0.372, DG = 0.358, DB = 0.235;   // thin dry grass #5f5b3c
+  const SR = 0.341, SG = 0.275, SB = 0.204;   // compacted soil #574634
+  const COL_BAND = 0.105, ROU_BAND = 0.095, BLADE_BAND = 0.22;
+
+  let col = new Uint8Array(NC * NC * 4);
+  let nor = new Uint8Array(ND * ND * 4);
+  let rou = new Uint8Array(ND * ND * 4);
+
+  // Per-pass sampling constants. wB1/wB2 fade a blade tap out as its cell
+  // approaches the texel grid, so dropping the detail maps to 1024 softens
+  // the finest streaks instead of aliasing them.
+  function pass(N) {
+    const mppA = spanA / N, mppB = spanB / N;
+    return {
+      N: N, mppA: mppA, mppB: mppB,
+      inv2A: 1 / (2 * mppA), inv2B: 1 / (2 * mppB),
+      wB1: _turfClamp((1 / 2.94) / (2.2 * mppB), 0, 1),
+      wB2: _turfClamp((1 / 5.26) / (2.2 * mppB), 0, 1),
+    };
+  }
+
+  // Fills colour (colOut) and/or roughness (rouOut) for row j at that pass's
+  // resolution, and leaves height / blade-lay tilt in hOut / tOut for the
+  // normal pass. Any of the four may be null.
+  function row(j, P, colOut, rouOut, hOut, tOut) {
+    const N = P.N, mppA = P.mppA, mppB = P.mppB, wB1 = P.wB1, wB2 = P.wB2;
+    const b = (j + 0.5) * mppB - spanB / 2;
+    const ab = b < 0 ? -b : b;
+    const bgl = halfL - ab;                 // + inside the goal line
+    const bandT = (b + halfL) * invBandW;
+    const yC  = b * 0.045 + 3.7,  yC2 = b * 0.13 + 48.1, yM  = b * 0.31 + 19.3;
+    const yW1 = b * 0.42 + 71.9,  yW2 = b * 1.9  + 12.5;
+    const yB1 = b * 2.94 + 55.2,  yB2 = b * 5.26 + 88.4;
+    const yWb = b * 0.0125 + 7.7;
+    const alongPlay = _turfFall(Math.max(0, ab - halfL) / 6);
+    const bTech = Math.exp(-(b / 13) * (b / 13));
+    const dpy = bgl - 11;                   // penalty spot, 11 m off the line
+    let p = j * N * 4;
+
+    for (let i = 0; i < N; i++, p += 4) {
+      const a = (i + 0.5) * mppA - spanA / 2;
+      const aa = a < 0 ? -a : a;
+
+      // --- noise taps. Blade taps are 4:1 anisotropic, stretched along the
+      // mow direction (across the pitch), which is what makes turf read as
+      // combed rather than stippled.
+      const nC  = _turfNoise(LC, 255, a * 0.045 + 11.3, yC);   // ~22 m
+      const nC2 = _turfNoise(LC, 255, a * 0.13  + 61.7, yC2);  // ~7.7 m
+      const nM  = _turfNoise(LM, 255, a * 0.31  + 5.1,  yM);   // ~3.2 m
+      const nW1 = _turfNoise(LM, 255, a * 0.42  + 90.2, yW1);  // wear blotch
+      const nW2 = _turfNoise(LF, 511, a * 1.9   + 33.0, yW2);  // wear fray
+      const nB1 = _turfNoise(LF, 511, a * 0.735 + 7.0,  yB1);  // 1.36 x 0.34 m
+      const nB2 = _turfNoise(LF, 511, a * 1.32  + 71.0, yB2);  // 0.76 x 0.19 m
+
+      // --- mow band. The boundary is displaced by a slow 2D field, so it
+      // weaves like a real mower line instead of ruling a hard rectangle.
+      const wob = (_turfNoise(LM, 255, a * 0.11 + 123.4, yWb) - 0.5) * 0.92
+                + (nM - 0.5) * 0.14;
+      const t = bandT + wob * invBandW;
+      const idx = Math.floor(t), fr = t - idx;
+      const e = (fr < 1 - fr ? fr : 1 - fr) * bandW / soft;
+      const layMag = e >= 1 ? 1 : e * e * (3 - 2 * e);
+      const gain = 0.78 + 0.44 * _turfHash(idx);
+      const lay = ((idx & 1) ? 1 : -1) * layMag * gain;
+
+      // --- wear, each feature bounds-checked so clean turf costs almost nothing
+      let w = 0;
+      if (bgl < 24) {
+        const gx = aa / 8.2, gy = (bgl - 2.4) / 6.2;              // goalmouth
+        let g = _turfFall(Math.sqrt(gx * gx + gy * gy) * (0.80 + 0.36 * nW1));
+        const sx = aa / 13.5, sy = (bgl - 9.0) / 8.5;             // keeper's area
+        const s = 0.62 * _turfFall(Math.sqrt(sx * sx + sy * sy) * (0.82 + 0.34 * nW1));
+        const lx = aa / 4.6, ly = bgl / 1.25;                     // goal-line scrape
+        const l = 0.90 * _turfFall(Math.sqrt(lx * lx + ly * ly));
+        if (s > g) g = s;
+        if (l > g) g = l;
+        if (g > w) w = g;
+        if (aa < 3.2 && dpy > -3.2 && dpy < 3.2) {                // penalty spot
+          const ps = 0.88 * _turfFall(Math.sqrt(a * a + dpy * dpy) / (1.15 * (0.78 + 0.44 * nW2)));
+          if (ps > w) w = ps;
+        }
+      }
+      const r2 = a * a + b * b;
+      if (r2 < 324) {                                             // centre circle
+        const r = Math.sqrt(r2);
+        let c = 0.20 * _turfFall(r / 15);                          // midfield traffic
+        const sp = 0.78 * _turfFall(r / (2.7 * (0.80 + 0.40 * nW2)));
+        if (sp > c) c = sp;
+        const rr = (r - 9.15) / (1.9 * (0.7 + 0.6 * nW2));         // kickoff positions
+        if (rr > -2.5 && rr < 2.5) {
+          const ring = 0.42 * Math.exp(-rr * rr) * (0.25 + 1.45 * nW1);
+          if (ring > c) c = ring;
+        }
+        if (c > w) w = c;
+      }
+      const dax = halfW - aa;                                      // + inside touchline
+      if (dax < 9) {
+        const g1 = (dax + 0.4) / 2.9;                              // assistants' run
+        let tw = 0.32 * Math.exp(-g1 * g1) * alongPlay * _turfClamp(1.9 * nW1 - 0.42, 0, 1.45);
+        if (a * techSide > 0) {                                    // fourth official
+          const g2 = (dax + 2.8) / 2.6;
+          const tt = 0.46 * Math.exp(-g2 * g2) * bTech * _turfClamp(1.7 * nW2 - 0.2, 0, 1.3);
+          if (tt > tw) tw = tt;
+        }
+        if (tw > w) w = tw;
+        if (bgl < 6 && dax < 6) {                                  // corner quadrants
+          const cx = dax / 2.1, cy = bgl / 2.1;
+          const cw = 0.34 * _turfFall(Math.sqrt(cx * cx + cy * cy));
+          if (cw > w) w = cw;
+        }
+      }
+      if (w > 0) w = _turfClamp((w * (0.72 + 0.56 * nW1) + 0.09 * (nW2 - 0.5)) * wearAmt, 0, 1);
+
+      // --- longer, darker grass the mower cannot reach at the pitch edge
+      const dIn = dax < bgl ? dax : bgl;
+      let halo = 0, out = 0;
+      if (dIn < 4) {
+        const hq = (dIn - 0.15) / 1.25;
+        halo = Math.exp(-hq * hq) * (1 - 0.6 * w);
+        if (dIn < 0) out = _turfClamp(-dIn / margin, 0, 1);
+      }
+
+      const d1 = (nB1 - 0.5) * wB1, d2 = (nB2 - 0.5) * wB2;
+      const blade = d1 * 0.9 + d2 * 0.5;
+      let dry = w > 0.08 ? _turfClamp((w - 0.08) / 0.72, 0, 1) : 0;
+      dry *= dry * (3 - 2 * dry);
+
+      if (colOut) {
+        // --- colour: mid-tone, with occlusion baked in (no uv2 for aoMap)
+        const mot = (nC - 0.5) * 0.11 + (nC2 - 0.5) * 0.075 + (nM - 0.5) * 0.07;
+        let val = 1 + mot + blade * 0.115 + (nW2 - 0.5) * 0.045 + lay * COL_BAND;
+        val *= 1 - 0.055 * (1 - layMag)          // tufts shade each other at a seam
+                 - 0.085 * halo                  // long grass at the edge
+                 - 0.19 * out                     // run-off, shaded by the stands
+                 - 0.05 * _turfClamp(-blade, 0, 1); // between the blade clumps
+        const yel = (nC2 - 0.45) * 0.16;
+        let cr = GR * val + yel * 0.11, cg = GG * val + yel * 0.03, cb = GB * val - yel * 0.05;
+        if (dry > 0) {
+          const vd = 0.86 + 0.28 * nW2;
+          cr += (DR * vd - cr) * dry; cg += (DG * vd - cg) * dry; cb += (DB * vd - cb) * dry;
+          if (w > 0.60) {
+            const d3 = _turfClamp((w - 0.60) / 0.35, 0, 1) * 0.85;
+            const vs = 0.88 + 0.24 * nW1;
+            cr += (SR * vs - cr) * d3; cg += (SG * vs - cg) * d3; cb += (SB * vs - cb) * d3;
+          }
+        }
+        colOut[p] = _turfByte(cr); colOut[p + 1] = _turfByte(cg);
+        colOut[p + 2] = _turfByte(cb); colOut[p + 3] = 255;
+      }
+
+      if (rouOut) {
+        // --- roughness: grass high and fairly uniform, the band lying flat
+        // markedly smoother — this is the stripe cue that survives a rig
+        // symmetric about both pitch axes — worn ground lower, compacted.
+        let rg = 0.84 + (nM - 0.5) * 0.06 + blade * 0.02 - lay * ROU_BAND
+               + halo * 0.03 + out * 0.02;
+        if (dry > 0) rg += (0.635 + (nW1 - 0.5) * 0.07 - rg) * dry;
+        const rb = _turfByte(_turfClamp(rg, 0.42, 0.97));
+        rouOut[p] = rb; rouOut[p + 1] = rb; rouOut[p + 2] = rb; rouOut[p + 3] = 255;
+      }
+
+      if (hOut) {
+        // --- height field, in metres, for the normal pass. The blade-clump
+        // amplitude alternates with the band: blades lying away show their
+        // tips, blades lying toward the viewer show the flat of the leaf.
+        // That is a per-band change in normal VARIANCE, which an x/z-mirrored
+        // light rig cannot cancel the way it cancels a mean tilt.
+        const bAmp = 0.030 * (1 - 0.72 * w) * (1 + 0.5 * halo) * (1 + BLADE_BAND * lay);
+        hOut[i] = 0.045 * (nC - 0.5)                        // broad undulation
+                + 0.016 * (nM - 0.5)                        // 3 m rolls
+                + bAmp * (d1 + 0.55 * d2)                   // blade clumps
+                + 0.012 * (1 - layMag)                      // grass stands at a seam
+                + 0.013 * halo
+                + w * (0.026 * (nW2 - 0.5) - 0.012);        // clods in a worn hollow
+        // Residual per-band tilt: small on purpose. A height field cannot
+        // express a constant slope, and this rig cancels most of it anyway.
+        tOut[i] = -lay * layTilt * (1 - 0.8 * w);
+      }
+    }
+  }
+
+  // --- colour pass, full resolution, no row history needed ------------------
+  const PC = pass(NC);
+  for (let j = 0; j < NC; j++) row(j, PC, col, null, null, null);
+
+  // --- normal + roughness pass. Three-row ring buffers: the normal map is a
+  // central difference of the height field, so each row is evaluated exactly
+  // once and never stored whole.
+  const PD = pass(ND);
+  let hA = new Float32Array(ND), hB = new Float32Array(ND), hC = new Float32Array(ND);
+  let tA = new Float32Array(ND), tB = new Float32Array(ND), tC = new Float32Array(ND);
+  row(0, PD, null, rou, hB, tB);
+  hA.set(hB); tA.set(tB);
+  if (ND > 1) row(1, PD, null, rou, hC, tC); else { hC.set(hB); tC.set(tB); }
+  for (let j = 0; j < ND; j++) {
+    let p = j * ND * 4;
+    for (let i = 0; i < ND; i++, p += 4) {
+      const hl = hB[i > 0 ? i - 1 : 0], hr = hB[i < ND - 1 ? i + 1 : ND - 1];
+      const nx = (hl - hr) * PD.inv2A + tB[i];
+      const ny = (hA[i] - hC[i]) * PD.inv2B;
+      const inv = 1 / Math.sqrt(nx * nx + ny * ny + 1);
+      nor[p] = _turfByte(nx * inv * 0.5 + 0.5);
+      nor[p + 1] = _turfByte(ny * inv * 0.5 + 0.5);
+      nor[p + 2] = _turfByte(inv * 0.5 + 0.5);
+      nor[p + 3] = 255;
+    }
+    const sh = hA; hA = hB; hB = hC; hC = sh;
+    const st = tA; tA = tB; tB = tC; tC = st;
+    if (j + 2 < ND) row(j + 2, PD, null, rou, hC, tC);
+    else { hC.set(hB); tC.set(tB); }
+  }
+
+  const tex = (data, N, srgb) => {
+    const t = new THREE.DataTexture(data, N, N);
+    t.colorSpace = srgb ? THREE.SRGBColorSpace : THREE.NoColorSpace;
+    t.wrapS = THREE.ClampToEdgeWrapping;
+    t.wrapT = THREE.ClampToEdgeWrapping;
+    t.magFilter = THREE.LinearFilter;
+    t.minFilter = THREE.LinearMipmapLinearFilter;
+    t.generateMipmaps = true;   // DataTexture defaults to NearestFilter, no mips
+    t.anisotropy = 8;
+    t.needsUpdate = true;
+    return t;
+  };
+  const map = tex(col, NC, true);
+  const normalMap = tex(nor, ND, false);
+  const roughnessMap = tex(rou, ND, false);
+  const all = [map, normalMap, roughnessMap];
+
+  // The GPU keeps its own copy after the first upload, so holding these
+  // typed arrays doubles the cost of the pitch for nothing. releaseCPU()
+  // drops them; call it after the first rendered frame. A WebGL context loss
+  // after that needs turfMaps() called again, which is the same trade the
+  // rest of this scene's generated textures make.
+  const releaseCPU = () => {
+    for (const t of all) if (t.image) t.image.data = null;
+    col = nor = rou = null;
+  };
+  // Same thing automatically, per texture, the moment three.js has uploaded
+  // it. Opt in: it also rules out ever re-uploading from the CPU copy.
+  if (o.releaseOnUpload) {
+    map.onUpdate = (t) => { t.image.data = null; col = null; };
+    normalMap.onUpdate = (t) => { t.image.data = null; nor = null; };
+    roughnessMap.onUpdate = (t) => { t.image.data = null; rou = null; };
+  }
+
+  return {
+    map: map, normalMap: normalMap, roughnessMap: roughnessMap,
+    bytes: NC * NC * 4 + 2 * ND * ND * 4,
+    releaseCPU: releaseCPU,
+    dispose: function () { releaseCPU(); for (const t of all) t.dispose(); },
+  };
+}
+
+function _turfRng(seed) {
+  let s = (seed | 0) || 0x9e3779b9;
+  return function () {
+    s ^= s << 13; s |= 0;
+    s ^= s >>> 17;
+    s ^= s << 5;  s |= 0;
+    return (s >>> 0) / 4294967296;
+  };
+}
+function _turfLattice(n, rnd) {
+  const a = new Float32Array(n * n);
+  for (let i = 0; i < a.length; i++) a[i] = rnd();
+  return a;
+}
+function _turfNoise(L, mask, x, y) {
+  const n = mask + 1;
+  const xi = Math.floor(x), yi = Math.floor(y);
+  let fx = x - xi, fy = y - yi;
+  fx = fx * fx * (3 - 2 * fx);
+  fy = fy * fy * (3 - 2 * fy);
+  const x0 = xi & mask, x1 = (xi + 1) & mask;
+  const r0 = (yi & mask) * n, r1 = ((yi + 1) & mask) * n;
+  const u = L[r0 + x0] + (L[r0 + x1] - L[r0 + x0]) * fx;
+  const v = L[r1 + x0] + (L[r1 + x1] - L[r1 + x0]) * fx;
+  return u + (v - u) * fy;
+}
+function _turfHash(i) {
+  let h = Math.imul(i ^ 0x7f4a7c15, 0x27d4eb2d);
+  h ^= h >>> 15; h = Math.imul(h, 0x85ebca6b); h ^= h >>> 13;
+  return (h >>> 0) / 4294967296;
+}
+function _turfClamp(v, lo, hi) { return v < lo ? lo : v > hi ? hi : v; }
+function _turfFall(d) { if (d <= 0) return 1; if (d >= 1) return 0; const t = 1 - d; return t * t * (3 - 2 * t); }
+function _turfByte(v) { return v <= 0 ? 0 : v >= 1 ? 255 : (v * 255 + 0.5) | 0; }
+function _turfPot(v) {
+  const p = Math.pow(2, Math.round(Math.log2(v > 0 ? v : 2048)));
+  return p < 256 ? 256 : p > 2048 ? 2048 : p;
+}
+
+// ===== procedural surface generator: seats =====
+// ---------------------------------------------------------------------------
+// Seating-deck surface maps.
+//
+// One call per deck quad. Returns an albedo map, a tangent-space normal map
+// and a roughness map for a raked field of moulded tip-up seats, with
+// concrete gangways, optional white-seat lettering and an optional crowd. All
+// three maps are driven from one shared seat table, so a spectator in the
+// albedo sits exactly on their bump in the normal map and on their cloth value
+// in the roughness map.
+//
+// Texture space: +u runs along the front of the stand, +v runs UP the rake.
+// The albedo and roughness are CanvasTextures drawn in canvas space (y down),
+// where canvas top = up-rake = back of the deck, which is what CanvasTexture's
+// default flipY gives you. The normal map is an analytic height field written
+// bottom-up into a DataTexture, which does NOT flip.
+//
+// The tile grid is FITTED to the quad. Rows and seats per tile are solved so
+// that a whole number of tiles covers uMetres x vMetres at the asked-for seat
+// pitch and row depth, instead of stretching one fixed tile to fit: row depth
+// lands within ~2% on every deck, so rows line up between tiers that appear in
+// the same shot. Up the rake the solved answer is almost always ONE tile, so
+// the crowd never repeats vertically.
+//
+// Budget: one albedo canvas of at most 524288 texels (2.0 MB) plus a
+// roughness canvas at half each side (0.5-1.0 MB), plus a 512x256 glyph mask
+// only when lettering is asked for: 2.5-3.0 MB per call. The height field and
+// the normal map are typed arrays, not canvas.
+// ---------------------------------------------------------------------------
+
+// The canvas SHAPE is chosen per call from the tile's own aspect, so texel
+// density comes out roughly even along the front and up the rake instead of
+// spending three times the detail on one axis. Every option is a power of two
+// between 256 and 2048 and at most 524288 texels (2 MB) for the albedo; the
+// roughness takes half of each side, floored at 256.
+const SD_MSK_W = 512, SD_MSK_H = 256;      // glyph mask, only built when lettering
+function _sdDims(ar) {
+  if (ar >= 4)    return [2048, 256];
+  if (ar >= 1)    return [1024, 512];
+  if (ar >= 0.25) return [512, 1024];
+  return [256, 2048];
+}
+
+// Night-match terrace clothing: mostly dark outerwear, some navy and replica
+// blue, a few mid-grey coats. Nothing near white: under floodlight a pale coat
+// is the one thing bright enough to act as a landmark and give the tile away.
+const SD_CROWD_FALLBACK = [
+  '#1d2029', '#262d3a', '#14171f', '#343b47', '#4e5564', '#6e7682',
+  '#8e9099', '#9aa0a8', '#1b3566', '#27518f', '#5d2a30', '#403426',
+  '#28492f', '#4a4252', '#7d786e', '#111c2f'
+];
+const SD_SKIN = ['#c79b7c', '#b98d6c', '#a97a57', '#8a5940', '#7c533c', '#63412d', '#cfae92'];
+const SD_HAIR = ['#191410', '#2b2018', '#4a3524', '#6d5a44', '#8e8e8c', '#b3a788'];
+
+function _sdNum(v, d) { return typeof v === 'number' && isFinite(v) ? v : d; }
+function _sdClamp(x, lo, hi) { return x < lo ? lo : x > hi ? hi : x; }
+
+// Parse '#rgb' / '#rrggbb' / 0xrrggbb into [r,g,b] 0..255. Deliberately not
+// THREE.Color: ColorManagement would convert to linear-sRGB behind our back
+// and the canvas wants sRGB bytes.
+function _sdHex(v, fb) {
+  if (typeof v === 'number' && isFinite(v)) {
+    const n = Math.max(0, Math.min(0xffffff, Math.round(v)));
+    return [(n >> 16) & 255, (n >> 8) & 255, n & 255];
+  }
+  if (typeof v === 'string') {
+    const s = v.trim().replace(/^#/, '');
+    if (/^[0-9a-fA-F]{3}$/.test(s)) {
+      return [parseInt(s[0] + s[0], 16), parseInt(s[1] + s[1], 16), parseInt(s[2] + s[2], 16)];
+    }
+    if (/^[0-9a-fA-F]{6}$/.test(s)) {
+      return [parseInt(s.slice(0, 2), 16), parseInt(s.slice(2, 4), 16), parseInt(s.slice(4, 6), 16)];
+    }
+  }
+  return fb.slice();
+}
+
+function _sdLum(c) { return 0.2126 * c[0] + 0.7152 * c[1] + 0.0722 * c[2]; }
+function _sdMix(a, b, t) {
+  return [a[0] + (b[0] - a[0]) * t, a[1] + (b[1] - a[1]) * t, a[2] + (b[2] - a[2]) * t];
+}
+function _sdShade(c, f) {
+  return [_sdClamp(c[0] * f, 0, 255), _sdClamp(c[1] * f, 0, 255), _sdClamp(c[2] * f, 0, 255)];
+}
+function _sdCss(c, a) {
+  const r = Math.round(_sdClamp(c[0], 0, 255)), g = Math.round(_sdClamp(c[1], 0, 255)),
+        b = Math.round(_sdClamp(c[2], 0, 255));
+  return a === undefined || a >= 1 ? 'rgb(' + r + ',' + g + ',' + b + ')'
+                                   : 'rgba(' + r + ',' + g + ',' + b + ',' + a + ')';
+}
+// Grey for the roughness canvas, v in 0..1.
+function _sdGrey(v, a) {
+  const n = Math.round(_sdClamp(v, 0, 1) * 255);
+  return a === undefined || a >= 1 ? 'rgb(' + n + ',' + n + ',' + n + ')'
+                                   : 'rgba(' + n + ',' + n + ',' + n + ',' + a + ')';
+}
+
+// Keep an albedo out of the two ends where a standard material has nothing
+// left to shade: near-black eats the normal map, blown-out white clips in the
+// highlights. `lo`/`hi` are sRGB luminance bounds. The high end is pulled
+// harder than the low end because one bright garment in a tile is a landmark.
+function _sdBand(c, lo, hi) {
+  const l = _sdLum(c);
+  if (l < lo) return _sdMix(c, [255, 255, 255], Math.min(0.45, (lo - l) / (255 - l)));
+  if (l > hi) return _sdMix(c, [26, 28, 32], Math.min(0.62, (l - hi) / l));
+  return c;
+}
+
+function _sdRng(seed) {
+  let a = (seed >>> 0) || 0x9e3779b9;
+  return function () {
+    a = (a + 0x6d2b79f5) >>> 0;
+    let t = a;
+    t = Math.imul(t ^ (t >>> 15), t | 1);
+    t ^= t + Math.imul(t ^ (t >>> 7), t | 61);
+    return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
+  };
+}
+
+function _sdCanvas(w, h, readback) {
+  const c = document.createElement('canvas');
+  c.width = w; c.height = h;
+  const g = c.getContext('2d', readback ? { willReadFrequently: true } : undefined);
+  if (!g) throw new Error('seatDeckMaps: no 2d canvas context available');
+  return { canvas: c, ctx: g };
+}
+
+// Wrapping value noise on a lattice that repeats with the tile. nx = 1 gives a
+// field that varies only up the rake, which is what the crowd wants: up the
+// rake the tile does not repeat, so clumping there cannot read as a pattern.
+function _sdLattice(rng, nx, ny) {
+  const a = new Float32Array(nx * ny);
+  for (let i = 0; i < a.length; i++) a[i] = rng();
+  return { a: a, nx: nx, ny: ny };
+}
+function _sdNoise(L, u, v) {
+  const x = (((u % 1) + 1) % 1) * L.nx, y = (((v % 1) + 1) % 1) * L.ny;
+  const x0 = Math.floor(x), y0 = Math.floor(y);
+  const fx = x - x0, fy = y - y0;
+  const sx = fx * fx * (3 - 2 * fx), sy = fy * fy * (3 - 2 * fy);
+  const i0 = x0 % L.nx, i1 = (x0 + 1) % L.nx, j0 = y0 % L.ny, j1 = (y0 + 1) % L.ny;
+  const a = L.a[j0 * L.nx + i0], b = L.a[j0 * L.nx + i1];
+  const c = L.a[j1 * L.nx + i0], d = L.a[j1 * L.nx + i1];
+  const top = a + (b - a) * sx, bot = c + (d - c) * sx;
+  return top + (bot - top) * sy;
+}
+
+// Draw fn once per wrapped copy needed. x,y,w,h is the element's full extent
+// INCLUDING any soft shadow, in canvas pixels; anything crossing an edge is
+// redrawn on the far side so the tile stays seamless.
+function _sdWrap(ctx, W, H, x, y, w, h, fn) {
+  const xs = [0], ys = [0];
+  if (x < 0) xs.push(W);
+  if (x + w > W) xs.push(-W);
+  if (y < 0) ys.push(H);
+  if (y + h > H) ys.push(-H);
+  for (let a = 0; a < xs.length; a++) {
+    for (let b = 0; b < ys.length; b++) {
+      ctx.save();
+      ctx.translate(xs[a], ys[b]);
+      fn();
+      ctx.restore();
+    }
+  }
+}
+
+// Rounded rect with independent top and bottom radii, as a Path2D: seat shells
+// are rounder at the shoulders than at the pan. Built once in cell-local
+// coordinates and re-filled under a translate per cell.
+function _sdRRPath(x, y, w, h, rt, rb) {
+  const p = new Path2D();
+  const a = Math.min(rt, w * 0.5, h * 0.5), b = Math.min(rb, w * 0.5, h * 0.5);
+  p.moveTo(x + a, y);
+  p.lineTo(x + w - a, y);
+  p.quadraticCurveTo(x + w, y, x + w, y + a);
+  p.lineTo(x + w, y + h - b);
+  p.quadraticCurveTo(x + w, y + h, x + w - b, y + h);
+  p.lineTo(x + b, y + h);
+  p.quadraticCurveTo(x, y + h, x, y + h - b);
+  p.lineTo(x, y + a);
+  p.quadraticCurveTo(x, y, x + a, y);
+  p.closePath();
+  return p;
+}
+function _sdEllipsePath(cx, cy, rx, ry) {
+  const p = new Path2D();
+  p.ellipse(cx, cy, Math.max(0.01, rx), Math.max(0.01, ry), 0, 0, Math.PI * 2);
+  return p;
+}
+function _sdRectPath(x, y, w, h) {
+  const p = new Path2D();
+  p.rect(x, y, w, h);
+  return p;
+}
+
+// Elliptical radial gradient, done by scaling a unit-circle gradient. The clip
+// path, if any, is supplied by the CALLER around this call in canvas space --
+// see _sdShadeIn. There is deliberately no path callback: the one this
+// replaced invited unit-space and canvas-space coordinates to be mixed up,
+// which silently painted nothing.
+function _sdEllipseFill(ctx, cx, cy, rx, ry, stops) {
+  ctx.save();
+  ctx.translate(cx, cy);
+  ctx.scale(Math.max(0.001, rx), Math.max(0.001, ry));
+  const g = ctx.createRadialGradient(0, 0, 0, 0, 0, 1);
+  for (let i = 0; i < stops.length; i++) g.addColorStop(stops[i][0], stops[i][1]);
+  ctx.fillStyle = g;
+  ctx.beginPath();
+  ctx.arc(0, 0, 1, 0, Math.PI * 2);
+  ctx.closePath();
+  ctx.fill();
+  ctx.restore();
+}
+// Soft elliptical shading confined to a canvas-space path: clip, then fill.
+function _sdShadeIn(ctx, pathFn, cx, cy, rx, ry, stops) {
+  ctx.save();
+  pathFn();
+  ctx.clip();
+  _sdEllipseFill(ctx, cx, cy, rx, ry, stops);
+  ctx.restore();
+}
+
+// --- grid fit --------------------------------------------------------------
+// Solve tiles x cells so that tiles*cells cells of ~`target` metres cover
+// `metres` exactly. Error is in cell size, so it is what a camera would see as
+// stretched seats; the tile count is penalised lightly to prefer bigger tiles.
+function _sdFitAxis(metres, target, cellsMin, cellsMax, tilesMax) {
+  let best = null;
+  for (let tiles = 1; tiles <= tilesMax; tiles++) {
+    let cells = Math.round(metres / (tiles * target));
+    if (cells < cellsMin) cells = cellsMin;
+    if (cells > cellsMax) cells = cellsMax;
+    const size = metres / (tiles * cells);
+    const err = Math.abs(size / target - 1);
+    const cost = err * 100 + (tiles - 1) * 0.12;
+    if (!best || cost < best.cost) {
+      best = { tiles: tiles, cells: cells, size: size, err: err, cost: cost };
+    }
+  }
+  return best;
+}
+
+// --- the seated figure, shared by all passes -------------------------------
+// Everything in canvas pixels. mx/my convert metres on each axis, which are
+// different scales because the tile is not square in texels.
+function _sdFigure(s, i, j, cw, ch, mx, my, shellTop) {
+  const sc = s.scale;
+  const cx = (i + 0.5) * cw + mx(s.dx);
+  const shTop = j * ch + my(shellTop + s.dy) - my(0.055 * sc);
+  const shW = mx(s.width * sc);
+  const bodyH = my(0.44 * sc);
+  const hrx = mx(0.107 * sc), hry = my(0.113 * sc);
+  const hcx = cx + mx(s.lean * 0.16), hcy = shTop - hry * 0.66;
+  const x0 = cx - shW * 0.5 - mx(0.06), y0 = hcy - hry * 1.5 - my(0.03);
+  return {
+    cx: cx, shTop: shTop, shW: shW, bodyH: bodyH,
+    hrx: hrx, hry: hry, hcx: hcx, hcy: hcy,
+    x0: x0, y0: y0, w: shW + mx(0.12), h: (shTop + bodyH) - y0 + my(0.08)
+  };
+}
+// Head-and-shoulders silhouette: shoulders slope away from the neck, which is
+// what separates a crowd from a row of boxes at 40 m.
+function _sdTorsoPath(g, F) {
+  const hw = F.shW * 0.5, bot = F.shTop + F.bodyH, nk = F.shW * 0.19;
+  g.beginPath();
+  g.moveTo(F.cx - hw, bot);
+  g.lineTo(F.cx - hw, F.shTop + F.bodyH * 0.46);
+  g.bezierCurveTo(F.cx - hw, F.shTop + F.bodyH * 0.14,
+                  F.cx - hw * 0.80, F.shTop + F.bodyH * 0.03,
+                  F.cx - nk, F.shTop + F.bodyH * 0.01);
+  g.quadraticCurveTo(F.cx, F.shTop - F.bodyH * 0.05, F.cx + nk, F.shTop + F.bodyH * 0.01);
+  g.bezierCurveTo(F.cx + hw * 0.80, F.shTop + F.bodyH * 0.03,
+                  F.cx + hw, F.shTop + F.bodyH * 0.14,
+                  F.cx + hw, F.shTop + F.bodyH * 0.46);
+  g.lineTo(F.cx + hw, bot);
+  g.closePath();
+}
+
+function _sdTexCommon(t, srgb) {
+  t.wrapS = THREE.RepeatWrapping;
+  t.wrapT = THREE.RepeatWrapping;
+  t.colorSpace = srgb ? THREE.SRGBColorSpace : THREE.NoColorSpace;
+  t.magFilter = THREE.LinearFilter;
+  t.minFilter = THREE.LinearMipmapLinearFilter;
+  t.generateMipmaps = true;
+  t.anisotropy = 8;
+  t.needsUpdate = true;
+  return t;
+}
+
+/**
+ * Albedo / normal / roughness for one raked seating deck quad.
+ *
+ * @param {Object} opts
+ * @param {string|number} opts.baseHex        seat plastic colour
+ * @param {number} opts.uMetres               quad size along the front
+ * @param {number} opts.vMetres               quad size up the rake (SLOPE length)
+ * @param {number} [opts.seatPitch=0.48]
+ * @param {number} [opts.rowDepth=0.76]
+ * @param {number} [opts.occupancy=0]         0..1
+ * @param {Array}  [opts.crowdHexes=[]]
+ * @param {string} [opts.word='']             letters picked out in pale seats
+ * @param {string|number} [opts.wordHex='#e4e7ec']
+ * @param {string|number} [opts.concreteHex='#7d858f']
+ * @param {number} [opts.seatsPerBay=14]      seats between gangways
+ * @param {number} [opts.rowsPerTile]         override the solved rows per tile
+ * @param {number} [opts.seatsPerTile]        override the solved seats per tile
+ * @param {number} [opts.normalStrength=1]
+ * @param {number} [opts.seed]                omit for a different deck per call
+ * @returns {{map:Object, normalMap:Object, roughnessMap:Object, repeat:number[]}}
+ */
+function seatDeckMaps(opts) {
+  const o = opts || {};
+  const base      = _sdBand(_sdHex(o.baseHex, [27, 63, 160]), 74, 198);
+  const concrete  = _sdBand(_sdHex(o.concreteHex, [125, 133, 143]), 74, 198);
+  const wordCol   = _sdBand(_sdHex(o.wordHex, [228, 231, 236]), 74, 206);
+  const seatPitch = _sdClamp(_sdNum(o.seatPitch, 0.48), 0.30, 0.90);
+  const rowDepth  = _sdClamp(_sdNum(o.rowDepth, 0.76), 0.50, 1.30);
+  const occupancy = _sdClamp(_sdNum(o.occupancy, 0), 0, 1);
+  const seatsPerBay = Math.round(_sdClamp(_sdNum(o.seatsPerBay, 14), 6, 30));
+  const nStrength = _sdClamp(_sdNum(o.normalStrength, 1), 0.1, 4);
+  const word = typeof o.word === 'string' && o.word.trim() ? o.word.trim() : '';
+  const rng = _sdRng(o.seed === undefined ? (Math.random() * 4294967295) >>> 0 : o.seed >>> 0);
+
+  // --- fit the tile grid to the quad ---------------------------------------
+  let uM = _sdNum(o.uMetres, 0), vM = _sdNum(o.vMetres, 0);
+  if (!(uM > 0)) uM = 20 * seatPitch;
+  if (!(vM > 0)) vM = 12 * rowDepth;
+
+  // A crowd needs the widest tile the texel budget will carry, because the
+  // repeat is what gives an occupied deck away. Empty seats tile invisibly, so
+  // an empty deck takes a narrow tile and spends its texels on the seat
+  // instead. Lettering has to fit in one tile whatever it costs.
+  const wide = occupancy > 0;
+  let fitU = word
+    ? { tiles: 1, cells: Math.round(_sdClamp(uM / seatPitch, 12, 96)) }
+    : _sdFitAxis(uM, seatPitch, wide ? 28 : 12, wide ? 56 : 22, 24);
+  let fitV = word
+    ? { tiles: 1, cells: Math.round(_sdClamp(vM / rowDepth, 6, 40)) }
+    : _sdFitAxis(vM, rowDepth, 8, 26, 4);
+  if (_sdNum(o.seatsPerTile, 0) > 0) {
+    fitU = { tiles: Math.max(1, Math.round(uM / (seatPitch * o.seatsPerTile))),
+             cells: Math.round(_sdClamp(o.seatsPerTile, 8, 96)) };
+  }
+  if (_sdNum(o.rowsPerTile, 0) > 0) {
+    fitV = { tiles: Math.max(1, Math.round(vM / (rowDepth * o.rowsPerTile))),
+             cells: Math.round(_sdClamp(o.rowsPerTile, 4, 40)) };
+  }
+
+  const COLS = fitU.cells, ROWS = fitV.cells;
+  const ru = fitU.tiles, rv = fitV.tiles;
+  const pitchA = uM / (ru * COLS);        // seat pitch this grid actually gives
+  const depthA = vM / (rv * ROWS);        // row depth ditto
+  const tileU = COLS * pitchA, tileV = ROWS * depthA;
+  const ALB = _sdDims(tileU / tileV);
+  const SD_ALB_W = ALB[0], SD_ALB_H = ALB[1];
+  const SD_RGH_W = Math.max(256, SD_ALB_W >> 1), SD_RGH_H = Math.max(256, SD_ALB_H >> 1);
+
+  // --- gangways ------------------------------------------------------------
+  // Two cells of bare concrete per bay, offset half a bay so a panel edge does
+  // not open on a gangway. Defined modulo COLS, so it tiles.
+  const GW_CELLS = 2;
+  const nBays = Math.max(1, Math.round(COLS / (seatsPerBay + GW_CELLS)));
+  const gw = new Uint8Array(COLS), gwEdge = new Int8Array(COLS);
+  const gwStarts = [];
+  if (COLS >= seatsPerBay * 0.5 + GW_CELLS) {
+    for (let b = 0; b < nBays; b++) {
+      const s0 = ((Math.round((b + 0.5) * COLS / nBays) - 1) % COLS + COLS) % COLS;
+      gwStarts.push(s0);
+      for (let k = 0; k < GW_CELLS; k++) gw[(s0 + k) % COLS] = 1;
+    }
+    for (let i = 0; i < COLS; i++) {
+      if (!gw[i]) continue;
+      if (!gw[(i - 1 + COLS) % COLS]) gwEdge[i] |= 1;      // seats on the left
+      if (!gw[(i + 1) % COLS]) gwEdge[i] |= 2;             // seats on the right
+    }
+  }
+  const isGangway = function (i) { return gw[i] === 1; };
+
+  // --- clothing ------------------------------------------------------------
+  // Clamped tighter than the seats: 34..150 sRGB luminance. Night-match
+  // outerwear really is low contrast, and it is the bright end that turns a
+  // torso into a landmark the eye can lock the repeat onto.
+  const crowd = [];
+  if (Array.isArray(o.crowdHexes)) {
+    for (let i = 0; i < o.crowdHexes.length; i++) {
+      const h = o.crowdHexes[i];
+      if (typeof h === 'string' || typeof h === 'number') {
+        crowd.push(_sdBand(_sdHex(h, [40, 44, 52]), 34, 150));
+      }
+    }
+  }
+  if (!crowd.length) {
+    for (let i = 0; i < SD_CROWD_FALLBACK.length; i++) {
+      crowd.push(_sdBand(_sdHex(SD_CROWD_FALLBACK[i], [40, 44, 52]), 34, 150));
+    }
+  }
+  const dark = [], bright = [];
+  for (let i = 0; i < crowd.length; i++) (_sdLum(crowd[i]) > 112 ? bright : dark).push(crowd[i]);
+  if (!dark.length) dark.push(_sdShade(crowd[0], 0.55));
+  const skins = [], hairs = [];
+  for (let i = 0; i < SD_SKIN.length; i++) skins.push(_sdBand(_sdHex(SD_SKIN[i], [199, 155, 124]), 40, 132));
+  for (let i = 0; i < SD_HAIR.length; i++) hairs.push(_sdHex(SD_HAIR[i], [25, 20, 16]));
+
+  // --- lettering mask ------------------------------------------------------
+  // The word is picked out in pale SEATS: one cell is one seat, so the glyphs
+  // are aliased to the seat grid and keep every shell, gap and shadow.
+  let wordCell = null;
+  if (word) {
+    const m = _sdCanvas(SD_MSK_W, SD_MSK_H, true), g = m.ctx;
+    g.fillStyle = '#000'; g.fillRect(0, 0, SD_MSK_W, SD_MSK_H);
+    const chars = Array.from(word);
+    const refPx = 100, capF = 0.72;             // cap height as a fraction of the em
+    g.font = 'bold ' + refPx + 'px Helvetica, Arial, sans-serif';
+    const sp = refPx * 0.10;
+    let refW = -sp;
+    for (let i = 0; i < chars.length; i++) refW += g.measureText(chars[i]).width + sp;
+    if (!(refW > 0)) refW = refPx;
+    // Size the word in METRES first, so the glyphs keep a sane aspect however
+    // the tile is shaped, then convert to mask pixels.
+    let hm = tileV * 0.66;                      // cap height
+    let wm = hm * (refW / (refPx * capF));      // word width at natural aspect
+    const room = tileU * 0.94;
+    if (wm > room) { hm *= room / wm; wm = room; }
+    else wm = Math.min(room, wm * 1.25);        // a shade wide, the way it is painted
+    g.save();
+    g.translate(SD_MSK_W * 0.5, SD_MSK_H * 0.5);
+    g.scale((wm / tileU * SD_MSK_W) / refW, (hm / tileV * SD_MSK_H) / (refPx * capF));
+    g.fillStyle = '#fff';
+    g.textBaseline = 'alphabetic';
+    let x = -refW * 0.5;
+    const yb = refPx * capF * 0.5;              // centre on the cap height
+    for (let i = 0; i < chars.length; i++) {
+      g.fillText(chars[i], x, yb);
+      x += g.measureText(chars[i]).width + sp;
+    }
+    g.restore();
+    // One cell is one seat, so take AREA coverage over the cell, not point
+    // samples: a seat is either changed for a pale one or it is not, and point
+    // sampling a stroke two seats wide drops half of it.
+    const px = g.getImageData(0, 0, SD_MSK_W, SD_MSK_H).data;
+    wordCell = new Uint8Array(COLS * ROWS);
+    for (let j = 0; j < ROWS; j++) {
+      const y0 = Math.floor(j * SD_MSK_H / ROWS);
+      const y1 = Math.max(y0 + 1, Math.floor((j + 1) * SD_MSK_H / ROWS));
+      for (let i = 0; i < COLS; i++) {
+        const x0 = Math.floor(i * SD_MSK_W / COLS);
+        const x1 = Math.max(x0 + 1, Math.floor((i + 1) * SD_MSK_W / COLS));
+        let sum = 0, n = 0;
+        for (let y = y0; y < y1; y++) {
+          for (let x = x0; x < x1; x++) { sum += px[(y * SD_MSK_W + x) * 4]; n++; }
+        }
+        wordCell[j * COLS + i] = sum / n > 108 ? 1 : 0;      // ~42% of the seat
+      }
+    }
+  }
+
+  // --- the seat table: rolled once, read by every pass ---------------------
+  const JITTERS = 9;
+  const clumps = _sdLattice(rng, 1, 3);   // varies up the rake only
+  const seats = new Array(COLS * ROWS);
+  for (let j = 0; j < ROWS; j++) {
+    for (let i = 0; i < COLS; i++) {
+      const s = {
+        jv: (rng() * JITTERS) | 0,               // per-seat albedo, a few percent
+        rough: (rng() - 0.5) * 0.08,
+        odd: rng() < 0.02,                       // replacement seat, off-shade
+        lettered: wordCell ? wordCell[j * COLS + i] === 1 : false,
+        occupied: false
+      };
+      if (!isGangway(i) && occupancy > 0) {
+        // Rows fill unevenly, so bias by v. NOT by u: up the rake the tile
+        // does not repeat, so clumping there cannot read as a pattern, while
+        // clumping along the front would repeat with every tile.
+        const bias = (_sdNoise(clumps, 0, (j + 0.5) / ROWS) - 0.5) * 0.28;
+        s.occupied = rng() < _sdClamp(occupancy + bias * (1 - Math.abs(occupancy * 2 - 1)), 0, 1);
+      }
+      if (s.occupied) {
+        s.cloth = crowd[(rng() * crowd.length) | 0];
+        s.skin = skins[(rng() * skins.length) | 0];
+        s.hair = hairs[(rng() * hairs.length) | 0];
+        s.dx = (rng() - 0.5) * 0.09;             // metres
+        s.dy = (rng() - 0.5) * 0.085;
+        s.scale = 0.88 + rng() * 0.26;
+        s.width = 0.44 + rng() * 0.12;           // shoulder span, metres
+        s.lean = (rng() - 0.5) * 0.26;
+        s.hat = rng() < 0.09;
+        s.scarf = rng() < 0.10;
+        s.bald = rng() < 0.12;
+        s.clothRough = 0.74 + rng() * 0.18;
+      }
+      seats[j * COLS + i] = s;
+    }
+  }
+  // Spread the pale garments out: at most one per 6x3 block of seats, so no
+  // cluster of them can act as a landmark for the repeat.
+  if (occupancy > 0 && bright.length) {
+    const bw = 6, bh = 3, nbx = Math.ceil(COLS / bw);
+    const taken = new Uint8Array(nbx * Math.ceil(ROWS / bh));
+    for (let j = 0; j < ROWS; j++) {
+      for (let i = 0; i < COLS; i++) {
+        const s = seats[j * COLS + i];
+        if (!s.occupied || _sdLum(s.cloth) <= 112) continue;
+        const k = ((j / bh) | 0) * nbx + ((i / bw) | 0);
+        if (taken[k]) s.cloth = dark[(rng() * dark.length) | 0];
+        else taken[k] = 1;
+      }
+    }
+  }
+  const S = function (i, j) { return seats[j * COLS + i]; };
+
+  // --- cell layout, in metres ---------------------------------------------
+  const SEAT_GAP  = Math.min(0.06, pitchA * 0.14);     // shadowed gap to next seat
+  const SHELL_W   = pitchA - SEAT_GAP;
+  const SHELL_TOP = depthA * 0.035;                    // from the up-rake edge
+  const SHELL_H   = depthA * 0.655;
+  const VOID_H    = depthA - SHELL_TOP - SHELL_H;      // exposed tread in front
+
+  // ========================================================================
+  // 1. albedo
+  // ========================================================================
+  const alb = _sdCanvas(SD_ALB_W, SD_ALB_H);
+  {
+    const W = SD_ALB_W, H = SD_ALB_H, g = alb.ctx;
+    const PU = W / tileU, PV = H / tileV;
+    const mx = function (m) { return m * PU; }, my = function (m) { return m * PV; };
+    const cw = W / COLS, ch = H / ROWS;
+
+    // deck substrate, seen in the gaps and under the pans
+    g.fillStyle = _sdCss(_sdShade(concrete, 0.44));
+    g.fillRect(0, 0, W, H);
+
+    // Row treads, full width, one fill per row under a translate: hard shadow
+    // from the row behind at the back of the tread, lit nosing at the step
+    // edge. The gangway reuses the same rhythm below, so the two register.
+    {
+      const y = my(SHELL_TOP + SHELL_H), hh = my(VOID_H);
+      const grd = g.createLinearGradient(0, y, 0, y + hh);
+      grd.addColorStop(0, _sdCss(_sdShade(concrete, 0.26)));
+      grd.addColorStop(0.55, _sdCss(_sdShade(concrete, 0.54)));
+      grd.addColorStop(1, _sdCss(_sdShade(concrete, 0.82)));
+      const nose = Math.max(1, my(0.022));
+      const noseCol = _sdCss(_sdShade(concrete, 1.04), 0.7);
+      for (let j = 0; j < ROWS; j++) {
+        g.save();
+        g.translate(0, j * ch);
+        g.fillStyle = grd;
+        g.fillRect(0, y, W, hh);
+        g.fillStyle = noseCol;
+        g.fillRect(0, y + hh - nose, W, nose);
+        g.restore();
+      }
+    }
+
+    // --- seat shell, built once in cell-local space -----------------------
+    const sx0 = mx(SEAT_GAP * 0.5), sy0 = my(SHELL_TOP);
+    const sw = mx(SHELL_W), sh = my(SHELL_H);
+    const pShell = _sdRRPath(sx0, sy0, sw, sh, mx(0.085), mx(0.03));
+    const pDish  = _sdEllipsePath(sx0 + sw * 0.5, sy0 + sh * 0.46, sw * 0.46, sh * 0.52);
+    const pSpine = _sdRectPath(sx0 + sw * 0.487, sy0 + sh * 0.10, Math.max(1, mx(0.014)), sh * 0.72);
+    const pRim   = _sdRRPath(sx0 + sw * 0.03, sy0, sw * 0.94, Math.max(1, my(0.022)), mx(0.06), 0);
+    const pPan   = _sdRRPath(sx0, sy0 + sh - my(0.13), sw, my(0.13), 0, mx(0.03));
+    const pVoid  = _sdRRPath(sx0 + sw * 0.06, sy0 + sh, sw * 0.88, my(0.055), 0, mx(0.02));
+    const pGap   = _sdRectPath(0, sy0, sx0 + mx(0.012), sh + my(0.055));
+
+    const gGap = g.createLinearGradient(0, 0, sx0 + mx(0.012), 0);
+    gGap.addColorStop(0, 'rgba(0,0,0,0.50)');
+    gGap.addColorStop(1, 'rgba(0,0,0,0.04)');
+    const gDish = (function () {
+      const q = g.createRadialGradient(sx0 + sw * 0.5, sy0 + sh * 0.46, 0,
+                                       sx0 + sw * 0.5, sy0 + sh * 0.46, Math.max(sw * 0.46, sh * 0.52));
+      q.addColorStop(0, 'rgba(0,0,0,0.13)');
+      q.addColorStop(0.72, 'rgba(0,0,0,0.05)');
+      q.addColorStop(1, 'rgba(0,0,0,0)');
+      return q;
+    })();
+    const gPan = (function () {
+      const q = g.createLinearGradient(0, sy0 + sh - my(0.13), 0, sy0 + sh);
+      q.addColorStop(0, 'rgba(0,0,0,0)');
+      q.addColorStop(1, 'rgba(0,0,0,0.44)');
+      return q;
+    })();
+
+    // per-seat albedo jitter, pre-resolved so the inner loop sets a string
+    const shellCss = [], voidCss = [];
+    for (let k = 0; k < JITTERS; k++) {
+      const f = 0.955 + k * (0.09 / (JITTERS - 1));
+      shellCss.push(_sdCss(_sdShade(base, f)));
+      voidCss.push(_sdCss(_sdShade(base, f * 0.22), 0.9));
+    }
+    const oddCss = _sdCss(_sdMix(base, _sdShade(base, 0.72), 0.55));
+    const wordCss = [], wordVoid = _sdCss(_sdShade(wordCol, 0.22), 0.9);
+    for (let k = 0; k < JITTERS; k++) {
+      wordCss.push(_sdCss(_sdShade(wordCol, 0.955 + k * (0.09 / (JITTERS - 1)))));
+    }
+
+    for (let j = 0; j < ROWS; j++) {
+      for (let i = 0; i < COLS; i++) {
+        if (isGangway(i)) continue;
+        const s = S(i, j);
+        g.save();
+        g.translate(i * cw, j * ch);
+        g.fillStyle = gGap;                       // contact shadow in the gap
+        g.fill(pGap);
+        g.fillStyle = s.lettered ? wordCss[s.jv] : (s.odd ? oddCss : shellCss[s.jv]);
+        g.fill(pShell);
+        g.fillStyle = gDish;                      // moulded back: a shallow dish
+        g.fill(pDish);
+        g.fillStyle = 'rgba(0,0,0,0.10)';         // spine between the mould halves
+        g.fill(pSpine);
+        g.fillStyle = 'rgba(255,255,255,0.11)';   // rolled top edge
+        g.fill(pRim);
+        g.fillStyle = gPan;                       // back meeting the raised pan
+        g.fill(pPan);
+        g.fillStyle = s.lettered ? wordVoid : voidCss[s.jv];
+        g.fill(pVoid);                            // void under the raised pan
+        g.restore();
+      }
+    }
+
+    // --- gangways: bare concrete, one step per seating row ----------------
+    // The nosing lands on the cell boundary, the same line the seating tread's
+    // lit nosing lands on, so the steps read as cut from the same terracing.
+    for (let b = 0; b < gwStarts.length; b++) {
+      const x = gwStarts[b] * cw, w = cw * GW_CELLS;
+      g.save();
+      g.beginPath();
+      g.rect(x, 0, w, H);
+      g.clip();
+      const tg = g.createLinearGradient(0, 0, 0, ch);
+      tg.addColorStop(0, _sdCss(_sdShade(concrete, 0.54)));
+      tg.addColorStop(0.72, _sdCss(_sdShade(concrete, 0.74)));
+      tg.addColorStop(0.94, _sdCss(_sdShade(concrete, 0.88)));
+      tg.addColorStop(1, _sdCss(_sdShade(concrete, 0.26)));
+      const riser = Math.max(1, my(0.03));
+      for (let j = 0; j < ROWS; j++) {
+        g.save();
+        g.translate(x, j * ch);
+        g.fillStyle = tg;
+        g.fillRect(0, 0, w, ch);
+        g.fillStyle = _sdCss(_sdShade(concrete, 0.24), 0.9);
+        g.fillRect(0, ch - riser, w, riser);      // step edge, on the cell boundary
+        g.restore();
+      }
+      // handrail shadow with its penumbra, thrown across the steps
+      const hx = x + w * 0.60;
+      const hg = g.createLinearGradient(hx - mx(0.10), 0, hx + mx(0.13), 0);
+      hg.addColorStop(0, 'rgba(0,0,0,0)');
+      hg.addColorStop(0.34, 'rgba(0,0,0,0.40)');
+      hg.addColorStop(0.52, 'rgba(0,0,0,0.36)');
+      hg.addColorStop(0.72, 'rgba(0,0,0,0.12)');
+      hg.addColorStop(1, 'rgba(0,0,0,0)');
+      g.fillStyle = hg;
+      g.fillRect(hx - mx(0.10), 0, mx(0.23), H);
+      for (let k = 0; k < ROWS; k++) {            // stanchion feet, one per row
+        g.fillStyle = 'rgba(0,0,0,0.30)';
+        g.beginPath();
+        g.ellipse(hx - mx(0.03), (k + 0.92) * ch, mx(0.055), my(0.04), 0, 0, Math.PI * 2);
+        g.fill();
+      }
+      for (let k = 0; k < 160; k++) {             // grit
+        g.fillStyle = rng() < 0.5 ? 'rgba(0,0,0,0.10)' : 'rgba(255,255,255,0.07)';
+        g.fillRect(x + rng() * w, rng() * H, 1 + ((rng() * 2) | 0), 1);
+      }
+      g.restore();
+      for (let e = 0; e < 2; e++) {               // occlusion against the seats
+        if (!(gwEdge[(gwStarts[b] + (e ? GW_CELLS - 1 : 0)) % COLS] & (e ? 2 : 1))) continue;
+        const ex = e ? x + w : x;
+        const eg = g.createLinearGradient(ex - mx(0.07), 0, ex + mx(0.07), 0);
+        eg.addColorStop(0, 'rgba(0,0,0,0)');
+        eg.addColorStop(0.5, 'rgba(0,0,0,0.38)');
+        eg.addColorStop(1, 'rgba(0,0,0,0)');
+        g.fillStyle = eg;
+        _sdWrap(g, W, H, ex - mx(0.07), 0, mx(0.14), H, function () {
+          g.fillRect(ex - mx(0.07), 0, mx(0.14), H);
+        });
+      }
+    }
+
+    // --- crowd, back row first so forward rows overlap the row behind -----
+    for (let j = 0; j < ROWS; j++) {
+      for (let i = 0; i < COLS; i++) {
+        const s = S(i, j);
+        if (!s.occupied) continue;
+        const F = _sdFigure(s, i, j, cw, ch, mx, my, SHELL_TOP);
+        _sdWrap(g, W, H, F.x0, F.y0 - my(0.1), F.w, F.h + my(0.95), function () {
+          // The floodlights sit on the roof behind the deck, so a body throws
+          // its shadow forward onto the row in front. Drawn before the figure
+          // and after every shell, so it lands on the seats below and whoever
+          // is sitting there covers it again.
+          _sdEllipseFill(g, F.cx + mx(0.02), F.shTop + my(0.70), F.shW * 0.62, my(0.34),
+            [[0, 'rgba(0,0,0,0.26)'], [0.65, 'rgba(0,0,0,0.17)'], [1, 'rgba(0,0,0,0)']]);
+          // and into its own seat
+          g.fillStyle = 'rgba(0,0,0,0.32)';
+          g.beginPath();
+          g.ellipse(F.cx, F.shTop + F.bodyH * 0.72, F.shW * 0.56, F.bodyH * 0.42, 0, 0, Math.PI * 2);
+          g.fill();
+
+          _sdTorsoPath(g, F);
+          g.fillStyle = _sdCss(s.cloth);
+          g.fill();
+          // The cloth rolls away at the shoulders. Clipped to the torso in
+          // CANVAS space: _sdEllipseFill works in unit space inside itself, so
+          // a path handed to it in canvas coordinates lands off-canvas and
+          // paints nothing, which is what used to leave every torso flat.
+          _sdShadeIn(g, function () { _sdTorsoPath(g, F); },
+            F.cx, F.shTop + F.bodyH * 0.30, F.shW * 0.52, F.bodyH * 0.55,
+            [[0, 'rgba(255,255,255,0.16)'], [0.62, 'rgba(255,255,255,0.05)'],
+             [1, 'rgba(0,0,0,0.22)']]);
+          if (s.scarf) {
+            g.save();
+            _sdTorsoPath(g, F);
+            g.clip();
+            g.fillStyle = _sdCss(_sdMix(s.cloth, [152, 158, 168], 0.66));
+            g.fillRect(F.cx - F.shW * 0.5, F.shTop + F.bodyH * 0.12, F.shW, my(0.06));
+            g.restore();
+          }
+          // neck shadow under the jaw
+          g.fillStyle = 'rgba(0,0,0,0.30)';
+          g.beginPath();
+          g.ellipse(F.hcx, F.shTop + F.bodyH * 0.02, F.hrx * 0.85, F.hry * 0.38, 0, 0, Math.PI * 2);
+          g.fill();
+          // head
+          g.fillStyle = _sdCss(s.skin);
+          g.beginPath();
+          g.ellipse(F.hcx, F.hcy, F.hrx, F.hry, s.lean * 0.5, 0, Math.PI * 2);
+          g.fill();
+          g.save();                                 // brow shadow, same trick
+          g.beginPath();
+          g.ellipse(F.hcx, F.hcy, F.hrx, F.hry, s.lean * 0.5, 0, Math.PI * 2);
+          g.clip();
+          _sdEllipseFill(g, F.hcx - F.hrx * 0.22, F.hcy + F.hry * 0.18, F.hrx * 1.1, F.hry * 1.1,
+            [[0, 'rgba(255,255,255,0.12)'], [0.7, 'rgba(0,0,0,0.04)'], [1, 'rgba(0,0,0,0.28)']]);
+          g.restore();
+          if (!s.bald) {
+            g.fillStyle = _sdCss(s.hair);
+            g.beginPath();
+            g.ellipse(F.hcx, F.hcy - F.hry * 0.26, F.hrx * 1.0, F.hry * 0.82, s.lean * 0.5, 0, Math.PI * 2);
+            g.fill();
+          }
+          if (s.hat) {
+            g.fillStyle = _sdCss(_sdMix(s.cloth, [30, 34, 42], 0.45));
+            g.beginPath();
+            g.ellipse(F.hcx, F.hcy - F.hry * 0.44, F.hrx * 1.04, F.hry * 0.64, s.lean * 0.5, 0, Math.PI * 2);
+            g.fill();
+          }
+        });
+      }
+    }
+
+    // low-frequency grime so the tile does not read as a stamp
+    const grime = _sdLattice(rng, 6, 4);
+    for (let k = 0; k < 16; k++) {
+      const u = rng(), v = rng(), r = mx(1.2 + rng() * 3.0);
+      const dk = _sdNoise(grime, u, v) < 0.5;
+      const px = u * W, py = v * H;
+      _sdWrap(g, W, H, px - r, py - r, r * 2, r * 2, function () {
+        const rg = g.createRadialGradient(px, py, 0, px, py, r);
+        rg.addColorStop(0, dk ? 'rgba(0,0,0,0.085)' : 'rgba(255,255,255,0.05)');
+        rg.addColorStop(1, 'rgba(0,0,0,0)');
+        g.fillStyle = rg;
+        g.fillRect(px - r, py - r, r * 2, r * 2);
+      });
+    }
+  }
+
+  // ========================================================================
+  // 2. height field -> normal map
+  // ========================================================================
+  // Analytic, not a canvas: the shells come out smooth instead of
+  // stair-stepped, it registers exactly with the albedo cells, and it costs no
+  // canvas budget, so the map can be 1024 wide for a wide crowd tile.
+  const NW = SD_ALB_W, NH = SD_ALB_H;
+  let normalData;
+  {
+    const hf = new Float32Array(NW * NH);
+    const gapF = (SEAT_GAP * 0.5) / pitchA;
+    const topF = SHELL_TOP / depthA, botF = (SHELL_TOP + SHELL_H) / depthA;
+    for (let jd = 0; jd < NH; jd++) {
+      const v01 = (jd + 0.5) / NH;
+      const cv = (1 - v01) * ROWS;
+      const fv = cv - Math.floor(cv);
+      let treadH;
+      if (fv <= topF) {
+        treadH = 0.17;                                   // behind the seat back
+      } else if (fv >= botF) {
+        const t = (fv - botF) / (1 - botF);
+        treadH = t > 0.93 ? 0.40 : 0.07 + 0.30 * t * t;  // void, tread, nosing
+      } else {
+        treadH = 0.12;                                   // gap between shells
+      }
+      const inShell = fv > topF && fv < botF;
+      const sy = inShell ? (fv - topF) / (botF - topF) : 0;
+      const qy = 2 * sy - 1, qy4 = qy * qy * qy * qy;
+      const rowOff = jd * NW;
+      for (let i = 0; i < NW; i++) {
+        const cu = (i + 0.5) / NW * COLS;
+        const ci = Math.min(COLS - 1, Math.max(0, Math.floor(cu)));
+        const fu = cu - Math.floor(cu);
+        let h;
+        if (gw[ci]) {
+          h = fv > 0.965 ? 0.06 : 0.50 - 0.22 * fv;      // step edge on the boundary
+          if ((gwEdge[ci] & 1) && fu < 0.10) h -= 0.26;  // channel against the seats
+          if ((gwEdge[ci] & 2) && fu > 0.90) h -= 0.26;
+        } else if (inShell && fu > gapF && fu < 1 - gapF) {
+          const sx = (fu - gapF) / (1 - 2 * gapF);
+          const qx = 2 * sx - 1, qx2 = qx * qx;
+          const d = qx2 * qx2 * 0.98 + qy4 * 0.92;
+          h = 0.46 + 0.46 * Math.sqrt(d < 1 ? 1 - d : 0);
+          if (sy < 0.16) h += 0.12 * (1 - sy / 0.16);              // rolled rim
+          else if (sy > 0.88) h -= 0.11 * ((sy - 0.88) / 0.12);    // pan lip
+          const t = (sx - 0.5) / 0.055;
+          if (t > -1 && t < 1) h -= 0.07 * (1 - t * t);            // spine
+        } else {
+          h = treadH;
+        }
+        hf[rowOff + i] = h;
+      }
+    }
+
+    // crowd bumps, rasterised over each figure's own box only
+    if (occupancy > 0) {
+      for (let j = 0; j < ROWS; j++) {
+        for (let i = 0; i < COLS; i++) {
+          const s = S(i, j);
+          if (!s.occupied) continue;
+          const sc = s.scale;
+          const cxm = (i + 0.5) * pitchA + s.dx;
+          const topm = j * depthA + SHELL_TOP + s.dy - 0.055 * sc;   // shoulder line
+          const bodyH = 0.44 * sc, hw = 0.5 * s.width * sc;
+          const hrx = 0.107 * sc, hry = 0.113 * sc;
+          const hcxm = cxm + s.lean * 0.16, hcym = topm - hry * 0.66;
+          const x0 = cxm - hw - 0.02, x1 = cxm + hw + 0.02;
+          const y0 = hcym - hry * 1.3, y1 = topm + bodyH;
+          const i0 = Math.floor(x0 / tileU * NW), i1 = Math.ceil(x1 / tileU * NW);
+          const j0 = Math.floor((1 - y1 / tileV) * NH), j1 = Math.ceil((1 - y0 / tileV) * NH);
+          for (let jj = j0; jj <= j1; jj++) {
+            const ym = (1 - (jj + 0.5) / NH) * tileV;
+            const jw = ((jj % NH) + NH) % NH;
+            for (let ii = i0; ii <= i1; ii++) {
+              const xm = (ii + 0.5) / NW * tileU;
+              let bump = 0;
+              const tx = (xm - cxm) / hw, ty = (ym - (topm + bodyH * 0.5)) / (bodyH * 0.5);
+              const dt = tx * tx * tx * tx + ty * ty * ty * ty;
+              if (dt < 1) bump = 0.56 + 0.42 * Math.sqrt(1 - dt);
+              const hx = (xm - hcxm) / hrx, hy = (ym - hcym) / hry;
+              const dh = hx * hx + hy * hy;
+              if (dh < 1) {
+                const hb = 0.72 + 0.30 * Math.sqrt(1 - dh);
+                if (hb > bump) bump = hb;
+              }
+              if (bump <= 0) continue;
+              const p = jw * NW + (((ii % NW) + NW) % NW);
+              if (bump > hf[p]) hf[p] = bump;
+            }
+          }
+        }
+      }
+    }
+
+    // central differences -> OpenGL-convention tangent-space normals, written
+    // bottom-up (jd = 0 is v = 0) because DataTexture does not flip.
+    const RELIEF_M = 0.105;                       // height field 0..1 -> metres
+    const kx = RELIEF_M * nStrength / (2 * tileU / NW);
+    const ky = RELIEF_M * nStrength / (2 * tileV / NH);
+    normalData = new Uint8Array(NW * NH * 4);
+    for (let jd = 0; jd < NH; jd++) {
+      const up = ((jd + 1) % NH) * NW, dn = ((jd - 1 + NH) % NH) * NW, me = jd * NW;
+      for (let i = 0; i < NW; i++) {
+        const il = (i - 1 + NW) % NW, ir = (i + 1) % NW;
+        const du = (hf[me + ir] - hf[me + il]) * kx;
+        const dv = (hf[up + i] - hf[dn + i]) * ky;
+        const inv = 1 / Math.sqrt(du * du + dv * dv + 1);
+        const p = (jd * NW + i) * 4;
+        normalData[p]     = Math.round((-du * inv * 0.5 + 0.5) * 255);
+        normalData[p + 1] = Math.round((-dv * inv * 0.5 + 0.5) * 255);
+        normalData[p + 2] = Math.round((inv * 0.5 + 0.5) * 255);
+        normalData[p + 3] = 255;
+      }
+    }
+  }
+
+  // ========================================================================
+  // 3. roughness
+  // ========================================================================
+  const rgh = _sdCanvas(SD_RGH_W, SD_RGH_H);
+  {
+    const W = SD_RGH_W, H = SD_RGH_H, g = rgh.ctx;
+    const PU = W / tileU, PV = H / tileV;
+    const mx = function (m) { return m * PU; }, my = function (m) { return m * PV; };
+    const cw = W / COLS, ch = H / ROWS;
+
+    g.fillStyle = _sdGrey(0.90);                  // concrete substrate and treads
+    g.fillRect(0, 0, W, H);
+
+    const sx0 = mx(SEAT_GAP * 0.5), sy0 = my(SHELL_TOP);
+    const sw = mx(SHELL_W), sh = my(SHELL_H);
+    const pShell = _sdRRPath(sx0, sy0, sw, sh, mx(0.085), mx(0.03));
+    const gWear = (function () {
+      const q = g.createRadialGradient(sx0 + sw * 0.5, sy0 + sh * 0.45, 0,
+                                       sx0 + sw * 0.5, sy0 + sh * 0.45, Math.max(sw * 0.5, sh * 0.5));
+      q.addColorStop(0, _sdGrey(0.46, 0.85));     // wiped smoother by use
+      q.addColorStop(1, _sdGrey(0.46, 0));
+      return q;
+    })();
+    const roughCss = [];
+    for (let k = 0; k < 9; k++) roughCss.push(_sdGrey(0.55 + (k - 4) * 0.01));
+
+    for (let j = 0; j < ROWS; j++) {
+      for (let i = 0; i < COLS; i++) {
+        if (isGangway(i)) continue;
+        const s = S(i, j);
+        g.save();
+        g.translate(i * cw, j * ch);
+        g.fillStyle = roughCss[_sdClamp(Math.round(4 + s.rough * 50), 0, 8)];
+        g.fill(pShell);                            // seat plastic ~0.55
+        g.fillStyle = gWear;
+        g.fill(pShell);
+        g.restore();
+      }
+    }
+
+    for (let b = 0; b < gwStarts.length; b++) {    // bare concrete ~0.9
+      const x = gwStarts[b] * cw, w = cw * GW_CELLS;
+      g.save();
+      g.beginPath(); g.rect(x, 0, w, H); g.clip();
+      g.fillStyle = _sdGrey(0.91);
+      g.fillRect(x, 0, w, H);
+      for (let k = 0; k < 70; k++) {               // polished traffic line
+        g.fillStyle = _sdGrey(0.78, 0.5);
+        g.beginPath();
+        g.ellipse(x + w * (0.35 + rng() * 0.3), rng() * H, mx(0.06), my(0.05), 0, 0, Math.PI * 2);
+        g.fill();
+      }
+      g.restore();
+    }
+
+    for (let j = 0; j < ROWS; j++) {
+      for (let i = 0; i < COLS; i++) {
+        const s = S(i, j);
+        if (!s.occupied) continue;
+        const F = _sdFigure(s, i, j, cw, ch, mx, my, SHELL_TOP);
+        _sdWrap(g, W, H, F.x0, F.y0, F.w, F.h, function () {
+          _sdTorsoPath(g, F);
+          g.fillStyle = _sdGrey(s.clothRough);     // cloth, varied
+          g.fill();
+          g.fillStyle = _sdGrey(0.62);             // skin
+          g.beginPath();
+          g.ellipse(F.hcx, F.hcy, F.hrx, F.hry, 0, 0, Math.PI * 2);
+          g.fill();
+          if (!s.bald) {
+            g.fillStyle = _sdGrey(0.76);
+            g.beginPath();
+            g.ellipse(F.hcx, F.hcy - F.hry * 0.26, F.hrx * 1.0, F.hry * 0.82, 0, 0, Math.PI * 2);
+            g.fill();
+          }
+        });
+      }
+    }
+  }
+
+  // --- textures ------------------------------------------------------------
+  const map = _sdTexCommon(new THREE.CanvasTexture(alb.canvas), true);
+  const roughnessMap = _sdTexCommon(new THREE.CanvasTexture(rgh.canvas), false);
+  const normalMap = _sdTexCommon(new THREE.DataTexture(normalData, NW, NH), false);
+  normalMap.flipY = false;                        // rows were written bottom-up
+
+  map.repeat.set(ru, rv);
+  normalMap.repeat.set(ru, rv);
+  roughnessMap.repeat.set(ru, rv);
+
+  return {
+    map: map,
+    normalMap: normalMap,
+    roughnessMap: roughnessMap,
+    repeat: [ru, rv],
+    // extras, safe to ignore
+    tileMetres: [tileU, tileV],
+    seatPitchActual: pitchA,
+    rowDepthActual: depthA,
+    grid: { cols: COLS, rows: ROWS, bays: gwStarts.length, gangwayCells: GW_CELLS,
+            gangwayStarts: gwStarts.slice(), normalSize: [NW, NH] },
+    // Repeat for ANOTHER quad using THIS tile. Only exact when the quad is a
+    // whole number of tiles: the grid was fitted to the quad this call was
+    // given, so a differently sized deck wants its own call, not this.
+    repeatFor: function (u2, v2) {
+      const a = _sdNum(u2, tileU), b = _sdNum(v2, tileV);
+      const au = a > 0 ? a : tileU, bv = b > 0 ? b : tileV;
+      return [Math.max(1, Math.round(au / tileU)), Math.max(1, Math.round(bv / tileV))];
+    }
+  };
+}
+
+// ===== procedural surface generator: brick =====
+// ---------------------------------------------------------------------------
+// Victorian stock brickwork: colour / normal / roughness at brick scale, plus
+// one wall-scale weathering map.
+//
+// Goodison's perimeter walls, stair cores, gable ends and the Main Stand's
+// rear elevation. Real brick module: 215 x 102.5 x 65 mm with a 10 mm joint,
+// so two headers plus one perpend equal one stretcher exactly.
+//
+// TWO SCALES, because no one texture inside the 2048 limit holds both. A 29 m
+// elevation spanned once by a 1024-tall map gives 35 px/m: 2.7 pixel rows per
+// 65 mm course and a third of a row per bed joint. At that resolution the
+// joint AO aliases row to row - horizontal scan-line striping down the whole
+// 151 m of the Main Stand - and nothing per-brick survives: a flared header is
+// under three rows tall and a spall the same. So:
+//
+//   map / normalMap / roughnessMap   ONE BRICK TILE, repeat (nx, ny), ~420
+//                                    px/m, so a course is ~27 px and a bed
+//                                    joint ~4 px. Everything brick-scale
+//                                    lives here - per-brick colour, flared
+//                                    headers, spalled and chipped faces,
+//                                    recessed joints, joint AO, sand and drag
+//                                    - and every field is periodic in BOTH
+//                                    axes at the tile, so all three tile.
+//   weatherMap                       THE WHOLE ELEVATION, exactly once, at
+//                                    repeat (1, 1) with ClampToEdge, and
+//                                    periodic in NEITHER axis: soot heavier up
+//                                    the wall, rain streaking under each
+//                                    string course, rising damp,
+//                                    efflorescence, algae and kiln-batch
+//                                    patches, each at its real place on a
+//                                    151 m wall instead of being stamped 61
+//                                    times across it. Alpha carries wetness.
+//
+// The split is also what fixes the horizontal rhythm: weathering driven off a
+// one-tile-wide colour map repeats on a 2.475 m pitch, and a regular beat of
+// identical dark streaks at 2.475 m centres under floodlights is exactly the
+// tiling tell the maps are meant to remove.
+//
+// applyTo(material) wires all four. The three brick maps go in their usual
+// slots; a two-line shader patch multiplies the weather layer into the albedo
+// on the raw uv and pulls roughness down where the wall is wet. The weather
+// layer is optional - assign map/normalMap/roughnessMap by hand and you get
+// correct tiling brickwork with no wall-scale weathering, which is the only
+// thing the patch adds.
+// ---------------------------------------------------------------------------
+
+const B_L = 0.215;              // stretcher face length
+const B_W = 0.1025;             // header face width
+const B_H = 0.065;              // brick height
+const B_J = 0.010;              // nominal joint
+const SU  = B_L + B_J;          // 0.2250 stretcher module
+const HU  = B_W + B_J;          // 0.1125 header module (= SU / 2)
+const CU  = B_H + B_J;          // 0.0750 course module
+const LAP = SU * 0.25;          // quarter-brick lap of the header course
+
+const PPM   = 420;              // target texels per metre on the brick tile
+const WGAIN = 1.25;             // weather-map headroom, so salts can go LIGHTER
+const SILL  = 3.9;              // storey / string-course pitch, metres
+
+// Mid-tone albedo. Liverpool stock range: deliberately flat and mid-grey-ish
+// in value - under ACES at exposure ~1.0 with floodlights doing the work,
+// anything punchier goes to orange mud. The weathering entries are
+// multiplicative gains applied in LINEAR space by the weather layer, not
+// colours mixed into the albedo, because that layer is a separate texture.
+const BRICK_TONES = {
+  red: {
+    stock: [[150, 92, 72], [163, 103, 78], [139, 80, 62], [176, 118, 88],
+            [128, 72, 57], [183, 130, 100], [146, 86, 64], [157, 99, 83]],
+    flared: [[72, 66, 74], [58, 54, 62], [86, 76, 82]],
+    spall:  [196, 156, 128],
+    mortar: [168, 160, 146],
+    rBrick: [0.62, 0.80], rMortar: 0.91, rFlared: 0.33, rSpall: 0.92,
+    sootG: [0.17, 0.165, 0.18], sootMax: 0.55,
+    dampG: [0.50, 0.45, 0.42],
+    efflG: [1.17, 1.18, 1.16],
+    algaeG: [0.58, 0.69, 0.52],
+  },
+  sooty: {
+    stock: [[100, 84, 74], [84, 70, 62], [112, 94, 81], [73, 61, 56],
+            [120, 100, 86], [92, 75, 66], [106, 86, 72]],
+    flared: [[48, 44, 48], [38, 36, 40], [56, 50, 52]],
+    spall:  [150, 118, 96],                    // a fresh break shows clean brick
+    mortar: [92, 86, 80],
+    rBrick: [0.70, 0.87], rMortar: 0.93, rFlared: 0.36, rSpall: 0.93,
+    sootG: [0.18, 0.175, 0.19], sootMax: 0.45, // the stocks are already stained
+    dampG: [0.48, 0.45, 0.43],
+    efflG: [1.16, 1.17, 1.16],
+    algaeG: [0.56, 0.67, 0.51],
+  },
+  buff: {
+    stock: [[186, 168, 130], [198, 182, 146], [172, 154, 118], [206, 192, 160],
+            [162, 144, 112], [192, 174, 138], [178, 162, 126]],
+    flared: [[96, 86, 74], [78, 70, 62], [108, 96, 80]],
+    spall:  [214, 204, 176],
+    mortar: [182, 176, 162],
+    rBrick: [0.58, 0.78], rMortar: 0.90, rFlared: 0.34, rSpall: 0.90,
+    sootG: [0.16, 0.155, 0.16], sootMax: 0.62,  // buff shows soot worst
+    dampG: [0.52, 0.44, 0.36],
+    efflG: [1.19, 1.20, 1.18],
+    algaeG: [0.60, 0.70, 0.53],
+  },
+};
+
+const _clamp01 = v => (v < 0 ? 0 : v > 1 ? 1 : v);
+const _lerp = (a, b, t) => a + (b - a) * t;
+function _smooth01(t) { t = _clamp01(t); return t * t * (3 - 2 * t); }
+function _sstep(a, b, x) { return _smooth01((x - a) / (b - a)); }
+const _b8 = v => (v <= 0 ? 0 : v >= 254.5 ? 255 : (v + 0.5) | 0);
+// sRGB transfer, so the weather layer's linear gains survive the GPU's decode.
+const _enc = x => (x <= 0.0031308 ? x * 12.92 : 1.055 * Math.pow(x, 1 / 2.4) - 0.055);
+function _pow2(v, lo, hi) {
+  let p = 1 << Math.round(Math.log2(Math.max(v, 1)));
+  if (p < lo) p = lo;
+  if (p > hi) p = hi;
+  return p;
+}
+
+// Integer hash -> [0,1). Used for every per-brick decision so the colour,
+// height and roughness passes agree on which brick is which.
+function _hash(x, y, s) {
+  let h = Math.imul(x | 0, 0x27d4eb2d) ^ Math.imul(y | 0, 0x165667b1) ^ Math.imul(s | 0, 0x9e3779b1);
+  h = Math.imul(h ^ (h >>> 15), 0x85ebca6b);
+  h = Math.imul(h ^ (h >>> 13), 0xc2b2ae35);
+  return ((h ^ (h >>> 16)) >>> 0) / 4294967296;
+}
+
+// 64 x 64 value-noise lattice, built once on first use (lazy, so there is no
+// work at module load).
+let _NOISE = null;
+function _lattice() {
+  if (_NOISE) return _NOISE;
+  const a = new Float32Array(64 * 64);
+  let s = 0x9e3779b9 | 0;
+  for (let i = 0; i < a.length; i++) {
+    s = (s + 0x6d2b79f5) | 0;
+    let t = Math.imul(s ^ (s >>> 15), 1 | s);
+    t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t;
+    a[i] = ((t ^ (t >>> 14)) >>> 0) / 4294967296;
+  }
+  _NOISE = a;
+  return a;
+}
+const _qu = f => f * f * f * (f * (f * 6 - 15) + 10);
+
+// Tile noise: period exactly 1 in u and 1 in v, for any integer Fx, Fy - this
+// is what makes the brick tile seamless. Fx and Fy are set separately by the
+// caller from the tile's aspect, so a "55 mm" cell is 55 mm BOTH ways. Feeding
+// one frequency to a non-square tile is what stretched the mortar grain and
+// the sand-and-drag into vertical smears before.
+function _pn(u, v, Fx, Fy) {
+  const L = _lattice();
+  const x = u * Fx, y = v * Fy;
+  const ix = Math.floor(x), iy = Math.floor(y);
+  const ex = _qu(x - ix), ey = _qu(y - iy);
+  const i0 = ((ix % Fx) + Fx) % Fx, j0 = ((iy % Fy) + Fy) % Fy;
+  const i1 = (i0 + 1) % Fx, j1 = (j0 + 1) % Fy;
+  const r0 = (j0 & 63) << 6, r1 = (j1 & 63) << 6;
+  const a = L[r0 | (i0 & 63)], b = L[r0 | (i1 & 63)];
+  const c = L[r1 | (i0 & 63)], d = L[r1 | (i1 & 63)];
+  const t = a + (b - a) * ex, w = c + (d - c) * ex;
+  return t + (w - t) * ey;
+}
+function _pfbm(u, v, Fx, Fy, oct) {
+  let s = 0, a = 0.5, n = 0;
+  for (let i = 0; i < oct; i++) { s += a * _pn(u, v, Fx << i, Fy << i); n += a; a *= 0.5; }
+  return s / n;
+}
+
+// Wall noise: hashed lattice in METRES, so it never repeats at any wall size.
+// sx, sy are the feature size in metres. Only the weather map uses it, and
+// that map wraps nothing, so there is no periodicity to respect.
+function _wn(x, y, s) {
+  const ix = Math.floor(x), iy = Math.floor(y);
+  const ex = _qu(x - ix), ey = _qu(y - iy);
+  const a = _hash(ix, iy, s), b = _hash(ix + 1, iy, s);
+  const c = _hash(ix, iy + 1, s), d = _hash(ix + 1, iy + 1, s);
+  const t = a + (b - a) * ex, w = c + (d - c) * ex;
+  return t + (w - t) * ey;
+}
+function _wfbm(x, y, sx, sy, s, oct) {
+  let t = 0, a = 0.5, n = 0;
+  for (let i = 0; i < oct; i++) {
+    const m = 1 << i;
+    t += a * _wn(x * m / sx, y * m / sy, s + i * 7919);
+    n += a; a *= 0.5;
+  }
+  return t / n;
+}
+
+// Which brick, and where on it. x,y in metres inside the tile. The face is
+// centred in its cell with a jittered pad on each side, so joint widths vary
+// 7-13 mm and bricks sit slightly off the line, as laid.
+function _cellOf(out, bond, x, y, unitsX, coursesY, seed) {
+  const ci = Math.floor(y / CU);
+  const yc = y - ci * CU;
+  const ciP = ((ci % coursesY) + coursesY) % coursesY;
+  const c4 = ((ci % 4) + 4) % 4;
+  let header = false;
+  if (bond === 'english') header = (((ci % 2) + 2) % 2) === 1;
+  else if (bond === 'garden') header = c4 === 3;
+
+  let mod, phase, nPer;
+  if (header) { mod = HU; phase = LAP; nPer = unitsX * 2; }
+  else {
+    mod = SU; nPer = unitsX;
+    if (bond === 'stretcher') phase = (((ci % 2) + 2) % 2) * (SU * 0.5);
+    else if (bond === 'garden') phase = c4 === 1 ? SU * 0.5 : 0;
+    else phase = 0;                       // English bond: stretcher courses in line
+  }
+  const xr = x - phase;
+  const bi = Math.floor(xr / mod);
+  const xb = xr - bi * mod;
+  const biP = ((bi % nPer) + nPer) % nPer;
+
+  const fl = mod - B_J, fh = CU - B_J;
+  const x0 = B_J * 0.5 + (_hash(biP, ciP, seed + 11) - 0.5) * 0.0030;
+  const y0 = B_J * 0.5 + (_hash(biP, ciP, seed + 23) - 0.5) * 0.0026;
+  const x1 = x0 + fl, y1 = y0 + fh;
+
+  out.header = header; out.biP = biP; out.ciP = ciP;
+  if (xb > x0 && xb < x1 && yc > y0 && yc < y1) {
+    out.inFace = true;
+    out.fx = (xb - x0) / fl;
+    out.fy = (yc - y0) / fh;
+    out.edge = Math.min(xb - x0, x1 - xb, yc - y0, y1 - yc);
+    out.jd = 0;
+  } else {
+    // jd runs 0 at the brick's edge to 1 on the joint's centre line, which is
+    // the cell boundary. Normalising by each half-joint's own (jittered) width
+    // keeps it continuous across that boundary, where the neighbouring brick's
+    // jitter differs - otherwise a hairline steps down the middle of every joint.
+    const dx = xb < x0 ? (x0 - xb) / x0 : (xb > x1 ? (xb - x1) / (mod - x1) : 0);
+    const dy = yc < y0 ? (y0 - yc) / y0 : (yc > y1 ? (yc - y1) / (CU - y1) : 0);
+    out.inFace = false;
+    out.fx = 0.5; out.fy = 0.5; out.edge = 0;
+    out.jd = _clamp01(Math.max(dx, dy));
+  }
+  return out;
+}
+
+// Over-burnt header, blue-grey and vitreous. Keyed to the tile-periodic brick
+// index so colour, height and roughness all agree on which brick it is.
+const _flared = (c, seed) => _hash(c.biP, c.ciP, seed + 5) < (c.header ? 0.10 : 0.02);
+
+// Frost damage, shared by all three passes: a spalled face (crater) and a
+// nicked arris. `rim` is the bruised ring around a crater.
+const _DEF = { crater: 0, rim: 0 };
+function _defect(c, seed) {
+  const b = c.biP, k = c.ciP;
+  let cr = 0, rim = 0;
+  if (_hash(b, k, seed + 7) < 0.045) {
+    const cx = 0.25 + 0.5 * _hash(b, k, seed + 71);
+    const cy = 0.25 + 0.5 * _hash(b, k, seed + 73);
+    const rx = 0.16 + 0.26 * _hash(b, k, seed + 77);
+    const ry = 0.22 + 0.34 * _hash(b, k, seed + 79);
+    const ax = (c.fx - cx) / rx, ay = (c.fy - cy) / ry;
+    // Two octaves of edge break-up, or the crater reads as a sticker: a smooth
+    // ellipse with a bright centre and a dark ring round it.
+    const d = Math.sqrt(ax * ax + ay * ay) *
+      (0.74 + 0.42 * _pfbm(c.fx, c.fy, 5, 5, 2) + 0.20 * _pn(c.fx * 1.7 + 0.31, c.fy * 1.7 + 0.73, 13, 13));
+    cr = 1 - _smooth01((d - 0.35) / 0.65);
+    rim = _smooth01((d - 0.85) / 0.25) * (1 - _smooth01((d - 1.12) / 0.40));
+  }
+  if (_hash(b, k, seed + 9) < 0.09) {
+    const s = 0.10 + 0.20 * _hash(b, k, seed + 91);
+    const cx = _hash(b, k, seed + 93) < 0.5 ? 0 : 1;
+    const cy = _hash(b, k, seed + 97) < 0.5 ? 0 : 1;
+    const t = Math.abs(c.fx - cx) / s + Math.abs(c.fy - cy) / (s * 1.7);
+    cr = Math.max(cr, 1 - _smooth01(t));
+  }
+  _DEF.crater = cr; _DEF.rim = rim;
+  return _DEF;
+}
+
+// Pick the tile so that rounding the repeat to an integer - which seamlessness
+// requires - still leaves the brick module within a fraction of a percent of
+// 215 x 65 mm at this wall size, then take the LARGEST tile that stays within
+// that tolerance: the bigger the tile, the less the wall reads as one stamp
+// repeated across it.
+function _fit(metres, mod, lo, hi, step) {
+  const cand = [];
+  let part = null;
+  for (let n = lo; n <= hi; n += step) {
+    const span = n * mod;
+    if (metres <= span) {
+      // The wall is shorter than one tile: a fractional repeat never wraps, so
+      // there is no seam to protect and the brick comes out exactly right.
+      if (!part || span < part.span) part = { n, r: metres / span, span, err: 0 };
+    } else {
+      const r = Math.round(metres / span);
+      cand.push({ n, r, span, err: Math.abs(metres / (r * span) - 1) });
+    }
+  }
+  if (part) return part;
+  let best = cand[0];
+  for (const c of cand) if (c.err < best.err) best = c;
+  const tol = Math.max(best.err, Math.min(best.err + 0.004, 0.012));
+  let pick = best;
+  for (const c of cand) if (c.err <= tol && c.span > pick.span) pick = c;
+  return pick;
+}
+function _toneSeed(t) {
+  let h = 2166136261;
+  for (let i = 0; i < t.length; i++) h = Math.imul(h ^ t.charCodeAt(i), 16777619);
+  return (h >>> 0) % 99991;
+}
+
+function _finish(t, srgb, wrap, rx, ry) {
+  t.colorSpace = srgb ? THREE.SRGBColorSpace : THREE.NoColorSpace;
+  t.wrapS = wrap;
+  t.wrapT = wrap;
+  t.repeat.set(rx, ry);
+  t.magFilter = THREE.LinearFilter;
+  t.minFilter = THREE.LinearMipmapLinearFilter;
+  t.generateMipmaps = true;
+  t.anisotropy = 8;
+  t.needsUpdate = true;
+  return t;
+}
+
+// ---------------------------------------------------------------------------
+// The brick tile. Depends only on the tile, never on the wall, so it is built
+// once per (tone, bond, tile, seed, relief) and the pixels are shared by every
+// wall that fits the same tile. Each wall still gets its own DataTexture over
+// those pixels, because repeat lives on the texture, not on the material.
+// ---------------------------------------------------------------------------
+const _TILE = new Map();
+
+function _buildTile(pal, bond, unitsX, coursesY, seed, relief) {
+  const tileX = unitsX * SU, tileY = coursesY * CU;
+  const cw = _pow2(tileX * PPM, 256, 1024);
+  const ch = _pow2(tileY * (cw / tileX), 256, 1024);
+  const rw = Math.max(256, cw >> 1), rh = Math.max(256, ch >> 1);
+
+  // Isotropic cell sizes: frequency per axis from that axis's own extent.
+  const F = (metres, cell) => Math.max(2, Math.round(metres / cell));
+  const Fmx = F(tileX, 0.055), Fmy = F(tileY, 0.055);   // mortar grain
+  const Fdx = F(tileX, 0.040), Fdy = F(tileY, 0.040);   // sand and drag in the face
+  const Fhx = F(tileX, 0.050), Fhy = F(tileY, 0.050);   // height grain, brick face
+  const Fjx = F(tileX, 0.035), Fjy = F(tileY, 0.035);   // height grain, joint
+
+  const PROUD = 0.0045 * relief;   // brick face stands this far off the joint
+  const ARRIS = 0.0040;            // rounded arris
+  const BACK  = 0.0012 * relief;   // joint raked back below the brick plane
+  const cell = { inFace: false, fx: 0, fy: 0, edge: 0, jd: 0, biP: 0, ciP: 0, header: false };
+
+  // ---- colour: brick-scale only. Every wall-scale effect is in weatherMap.
+  const cd = new Uint8Array(cw * ch * 4);
+  for (let ry = 0; ry < ch; ry++) {
+    const v = (ry + 0.5) / ch;
+    for (let cx = 0; cx < cw; cx++) {
+      const u = (cx + 0.5) / cw;
+      _cellOf(cell, bond, u * tileX, v * tileY, unitsX, coursesY, seed);
+      const b = cell.biP, k = cell.ciP;
+      let r, g, bl, ao;
+      if (!cell.inFace) {
+        // Pointing was done a course at a time and the sand varies within it.
+        const cv = 0.955 + 0.09 * _hash(0, k, seed + 53);
+        const t = cv * (0.90 + 0.20 * _pfbm(u, v, Fmx, Fmy, 2));
+        r = pal.mortar[0] * t; g = pal.mortar[1] * t; bl = pal.mortar[2] * t;
+        ao = 1 - 0.26 * cell.jd;                      // baked AO: the joint is in shade
+      } else {
+        const hA = _hash(b, k, seed + 3) * pal.stock.length;
+        const i0 = Math.floor(hA) % pal.stock.length;
+        const i1 = (i0 + 1) % pal.stock.length;
+        const f = hA - Math.floor(hA);
+        const s0 = pal.stock[i0], s1 = pal.stock[i1];
+        r = _lerp(s0[0], s1[0], f); g = _lerp(s0[1], s1[1], f); bl = _lerp(s0[2], s1[2], f);
+        if (_flared(cell, seed)) {
+          const fi = Math.floor(_hash(b, k, seed + 6) * pal.flared.length) % pal.flared.length;
+          const fc = pal.flared[fi], w = 0.40 + 0.32 * _hash(b, k, seed + 8);
+          r = _lerp(r, fc[0], w); g = _lerp(g, fc[1], w); bl = _lerp(bl, fc[2], w);
+        }
+        // No low-frequency field here. Anything slower than a brick turns into
+        // a beat at the tile pitch once this tiles 61 times across a stand;
+        // kiln batches and repointed patches live in weatherMap, at 9 m.
+        const bv = 0.84 + 0.32 * _hash(b, k, seed + 13);      // brick to brick
+        const cv = 0.97 + 0.055 * _hash(0, k, seed + 29);     // a course off one pallet
+        const mo = 0.94 + 0.12 * _pfbm(u, v, Fdx, Fdy, 2);    // sand and drag
+        const t = bv * cv * mo;
+        r *= t; g *= t; bl *= t;
+        const d = _defect(cell, seed);
+        if (d.crater > 0) {
+          const w = 0.60 * d.crater * d.crater;   // feathered, not an outline
+          r = _lerp(r, pal.spall[0], w); g = _lerp(g, pal.spall[1], w); bl = _lerp(bl, pal.spall[2], w);
+        }
+        // The recess itself is in the height field; the colour only needs the
+        // contact shadow at the broken edge, not a disc of dark over the face.
+        ao = 1 - 0.09 * (1 - _smooth01(cell.edge / 0.006)) - 0.10 * d.crater - 0.13 * d.rim;
+      }
+      // Direction-free grime, at a fixed low level: dirt sits in the joints and
+      // on the upper arris of every brick. The weather map scales this, which
+      // is how a broad soot wash ends up with brick-scale structure inside it.
+      const grime = 1 - (cell.inFace
+        ? 0.05 * _smooth01((cell.fy - 0.62) / 0.38)
+        : 0.08 * cell.jd);
+      const t = ao * grime;
+      const i = (ry * cw + cx) * 4;
+      cd[i] = _b8(r * t); cd[i + 1] = _b8(g * t); cd[i + 2] = _b8(bl * t); cd[i + 3] = 255;
+    }
+  }
+
+  // ---- normal: height field over the same tile -----------------------------
+  const hf = new Float32Array(cw * ch);
+  for (let ry = 0; ry < ch; ry++) {
+    const v = (ry + 0.5) / ch;
+    for (let cx = 0; cx < cw; cx++) {
+      const u = (cx + 0.5) / cw;
+      _cellOf(cell, bond, u * tileX, v * tileY, unitsX, coursesY, seed);
+      let h;
+      if (cell.inFace) {
+        const pf = 0.84 + 0.32 * _hash(cell.biP, cell.ciP, seed + 31);
+        h = PROUD * pf * _smooth01(cell.edge / ARRIS);
+        h += PROUD * 0.22 * ((_hash(cell.biP, cell.ciP, seed + 41) - 0.5) * (cell.fx - 0.5)
+                           + (_hash(cell.biP, cell.ciP, seed + 43) - 0.5) * (cell.fy - 0.5));
+        const ox = 2 * cell.fx - 1, oy = 2 * cell.fy - 1;
+        h += PROUD * 0.10 * (1 - 0.5 * (ox * ox + oy * oy));
+        h += PROUD * 0.26 * (_pfbm(u, v, Fhx, Fhy, 3) - 0.5);
+        const d = _defect(cell, seed);
+        h -= PROUD * (0.85 * d.crater + 0.18 * d.rim);
+      } else {
+        h = -BACK * (0.45 + 0.55 * cell.jd);          // recessed, weathered joint
+        h += PROUD * 0.10 * (_pfbm(u, v, Fjx, Fjy, 2) - 0.5);
+      }
+      hf[ry * cw + cx] = h;
+    }
+  }
+  const nd = new Uint8Array(cw * ch * 4);
+  const sx = 1 / (2 * (tileX / cw)), sy = 1 / (2 * (tileY / ch));
+  for (let ry = 0; ry < ch; ry++) {
+    const rowU = ((ry + 1) % ch) * cw, rowD = ((ry - 1 + ch) % ch) * cw, row = ry * cw;
+    for (let cx = 0; cx < cw; cx++) {
+      const dhx = (hf[row + ((cx + 1) % cw)] - hf[row + ((cx - 1 + cw) % cw)]) * sx;
+      const dhy = (hf[rowU + cx] - hf[rowD + cx]) * sy;
+      const il = 1 / Math.sqrt(dhx * dhx + dhy * dhy + 1);
+      const i = (row + cx) * 4;
+      nd[i]     = _b8((-dhx * il * 0.5 + 0.5) * 255);   // Uint8Array truncates,
+      nd[i + 1] = _b8((-dhy * il * 0.5 + 0.5) * 255);   // so round here or a flat
+      nd[i + 2] = _b8((il * 0.5 + 0.5) * 255);          // face encodes as a tilt
+      // (+G is up the wall: three.js wants OpenGL-handed normal maps, and a
+      //  DataTexture is flipY = false, so row 0 is v = 0 is the foot of the wall)
+      nd[i + 3] = 255;
+    }
+  }
+
+  // ---- roughness: mortar matt, brick mid, flared faces vitreous ------------
+  // Wetness is NOT here: it belongs to the wall, not to the tile, so it rides
+  // in weatherMap's alpha. A damp field at tile frequency reads as a regular
+  // grid of glossy blotches, which is what it did before.
+  const rd = new Uint8Array(rw * rh * 4);
+  for (let ry = 0; ry < rh; ry++) {
+    const v = (ry + 0.5) / rh;
+    for (let cx = 0; cx < rw; cx++) {
+      const u = (cx + 0.5) / rw;
+      _cellOf(cell, bond, u * tileX, v * tileY, unitsX, coursesY, seed);
+      let q;
+      if (!cell.inFace) {
+        q = pal.rMortar + 0.05 * (_pfbm(u, v, Fmx, Fmy, 2) - 0.5)
+          - 0.04 * _hash(0, cell.ciP, seed + 53);
+      } else {
+        q = _flared(cell, seed)
+          ? pal.rFlared + 0.10 * _hash(cell.biP, cell.ciP, seed + 17)
+          : _lerp(pal.rBrick[0], pal.rBrick[1], _hash(cell.biP, cell.ciP, seed + 19));
+        const d = _defect(cell, seed);
+        q = _lerp(q, pal.rSpall, _clamp01(d.crater * 1.1));
+        q += 0.05 * (_pfbm(u, v, Fdx, Fdy, 2) - 0.5);
+      }
+      const i = (ry * rw + cx) * 4;
+      const b8 = _b8(_clamp01(q) * 255);
+      rd[i] = b8; rd[i + 1] = b8; rd[i + 2] = b8; rd[i + 3] = 255;
+    }
+  }
+
+  return { cd, nd, rd, cw, ch, rw, rh, tileX, tileY };
+}
+
+// ---------------------------------------------------------------------------
+// The weather layer: the whole elevation once, nothing periodic, RGB a linear
+// gain on the albedo (pre-divided by WGAIN so salts can lighten) and A the
+// wetness that pulls roughness down.
+// ---------------------------------------------------------------------------
+function _weatherAt(pal, mX, mY, seed, x, y, out) {
+  const hv = _clamp01(y / mY);
+  // Kiln batch, repointed patches, rebuilt panels: wall-scale albedo drift,
+  // the one thing a tiling map can never carry. Two scales - 9 m panels and a
+  // 3 m drift. The 3 m term is deliberate: it sits where the brick tile's own
+  // column-mean wobble sits (~2.5 m) and is several times its amplitude, so
+  // what the eye picks up at that scale is irregular, not the tile's beat.
+  const batch = (0.84 + 0.33 * _wfbm(x, y, 9.0, 6.0, seed + 301, 2))
+              * (0.94 + 0.12 * _wfbm(x, y, 3.0, 2.2, seed + 307, 2));
+
+  // Soot: heavier up the wall, blotchy, drawn downwards, sheltered for a few
+  // hundred mm above each string course. The blotch field is sharpened so the
+  // wall divides into filthy and comparatively clean areas metres across; an
+  // even wash at this scale is what reads as flat card.
+  const blot = _clamp01((_wfbm(x, y, 6.5, 15.0, seed + 311, 3) - 0.34) / 0.34);
+  const runs = _clamp01((_wfbm(x, y, 1.1, 22.0, seed + 317, 2) - 0.50) / 0.22);
+  const above = y - Math.floor(y / SILL) * SILL;
+  const clean = _sstep(0.55, 0.0, above) * 0.55;
+  let soot = _sstep(0.10, 0.95, hv);
+  soot *= 0.35 + 0.65 * soot;          // weighted up the wall, not absent below it
+  soot = _clamp01(soot * (0.18 + 1.05 * blot + 0.75 * runs) * pal.sootMax * (1 - clean));
+
+  // Rain streaking below the next string course up. Gated by a bay field a few
+  // metres wide, so it falls in runs the way it does under window openings
+  // instead of ruling a line across the elevation - and because the gate is in
+  // metres on this map, those runs land in different places along the wall.
+  const sAbove = Math.ceil(y / SILL) * SILL;
+  let dirt = 0;
+  if (sAbove > 0.5 && sAbove <= mY + 0.4) {
+    const dB = sAbove - y;
+    const bay  = _clamp01((_wfbm(x, y, 4.5, 30.0, seed + 331, 2) - 0.40) / 0.30);
+    const fine = _clamp01((_wfbm(x, y, 0.55, 26.0, seed + 337, 2) - 0.42) / 0.34);
+    dirt = Math.exp(-dB / 1.6) * _smooth01(dB / 0.18) * bay * (0.30 + 0.70 * fine) * 0.80;
+  }
+
+  // Rising damp, salts blooming along its upper edge, algae at the foot.
+  const dn = _wfbm(x, y, 7.0, 9.0, seed + 347, 2);
+  const dEdge = 1.30 + 1.10 * dn;
+  const wet = _sstep(dEdge, dEdge - 1.00, y) * 0.95;
+  const eb = _wfbm(x, y, 1.6, 1.1, seed + 353, 2);
+  const efl = _clamp01((eb - 0.46) / 0.36) *
+    (_sstep(3.2, 0.3, y) * 0.50 + _sstep(0.60, 0.0, Math.abs(y - dEdge)) * 0.65);
+  const alg = _sstep(0.50, 0.03, y) * _clamp01(0.25 + 0.75 * dn) * 0.40;
+
+  let r = batch, g = batch, b = batch;
+  r *= _lerp(1, pal.sootG[0], soot);
+  g *= _lerp(1, pal.sootG[1], soot);
+  b *= _lerp(1, pal.sootG[2], soot);
+  r *= _lerp(1, 0.56, dirt); g *= _lerp(1, 0.59, dirt); b *= _lerp(1, 0.66, dirt);
+  r *= _lerp(1, pal.dampG[0], wet);
+  g *= _lerp(1, pal.dampG[1], wet);
+  b *= _lerp(1, pal.dampG[2], wet);
+  r *= _lerp(1, pal.algaeG[0], alg);
+  g *= _lerp(1, pal.algaeG[1], alg);
+  b *= _lerp(1, pal.algaeG[2], alg);
+  if (efl > 0) {   // salts only read if they are allowed above the local tone
+    r = _lerp(r, Math.max(r, 0.92) * pal.efflG[0], efl);
+    g = _lerp(g, Math.max(g, 0.92) * pal.efflG[1], efl);
+    b = _lerp(b, Math.max(b, 0.92) * pal.efflG[2], efl);
+  }
+  out[0] = r; out[1] = g; out[2] = b;
+  out[3] = _clamp01(wet * 0.85 + dirt * 0.50);
+}
+
+function _buildWeather(pal, mX, mY, seed) {
+  const w = _pow2(mX * 6, 256, 1024);
+  const h = _pow2(mY * 18, 256, 512);
+  const d = new Uint8Array(w * h * 4);
+  const g = [0, 0, 0, 0];
+  for (let ry = 0; ry < h; ry++) {
+    const y = ((ry + 0.5) / h) * mY;
+    for (let cx = 0; cx < w; cx++) {
+      const x = ((cx + 0.5) / w) * mX;
+      _weatherAt(pal, mX, mY, seed, x, y, g);
+      const i = (ry * w + cx) * 4;
+      d[i]     = _b8(_enc(_clamp01(g[0] / WGAIN)) * 255);
+      d[i + 1] = _b8(_enc(_clamp01(g[1] / WGAIN)) * 255);
+      d[i + 2] = _b8(_enc(_clamp01(g[2] / WGAIN)) * 255);
+      d[i + 3] = _b8(_clamp01(g[3]) * 255);
+    }
+  }
+  return { d, w, h };
+}
+
+// Wire the four maps onto a standard material. The weather layer needs the raw
+// uv, not map's transformed uv, so it gets its own varying; both injections sit
+// in the same scope in meshphysical's main(), r0.170.
+function _applyTo(material, m) {
+  material.map = m.map;
+  material.normalMap = m.normalMap;
+  material.roughnessMap = m.roughnessMap;
+  // color and roughness MULTIPLY their maps. Leave the old flat brick fill in
+  // place and every map is darkened by it twice over.
+  if (material.color && material.color.setRGB) material.color.setRGB(1, 1, 1);
+  material.roughness = 1;
+  material.metalness = 0;
+  if (m.weatherMap) {
+    const wm = m.weatherMap;
+    material.onBeforeCompile = (shader) => {
+      shader.uniforms.weatherMap = { value: wm };
+      shader.uniforms.weatherGain = { value: WGAIN };
+      shader.vertexShader = shader.vertexShader
+        .replace('void main() {', 'varying vec2 vWallUv;\nvoid main() {')
+        .replace('#include <uv_vertex>', '#include <uv_vertex>\n\tvWallUv = uv;');
+      shader.fragmentShader = shader.fragmentShader
+        .replace('void main() {',
+          'uniform sampler2D weatherMap;\nuniform float weatherGain;\nvarying vec2 vWallUv;\nvoid main() {')
+        .replace('#include <map_fragment>',
+          '#include <map_fragment>\n\tvec4 wthr = texture2D( weatherMap, vWallUv );\n'
+          + '\tdiffuseColor.rgb *= wthr.rgb * weatherGain;')
+        .replace('#include <roughnessmap_fragment>',
+          '#include <roughnessmap_fragment>\n\troughnessFactor = mix( roughnessFactor, 0.34, wthr.a );');
+    };
+    material.customProgramCacheKey = () => 'brickMaps/weather';
+  }
+  material.needsUpdate = true;
+  return material;
+}
+
+/**
+ * @param {object} opts
+ *   metresX  wall length in metres (along the quad's u)
+ *   metresY  wall height in metres (along the quad's v, v=0 at the ground)
+ *   tone     'red' | 'sooty' | 'buff'
+ *   bond     'english' (default) | 'garden' (English garden wall) | 'stretcher'
+ *   relief   normal-map depth multiplier, default 1 (physically derived)
+ *   seed     integer; omit for a stable per-tone result
+ *   weather  false to skip the wall-scale map (~90 ms and up to 2 MB)
+ * @returns {{map, normalMap, roughnessMap, weatherMap, repeat: [number, number],
+ *            weatherGain: number, applyTo: function}}
+ */
+function brickMaps(opts) {
+  const o = opts || {};
+  const tone = Object.prototype.hasOwnProperty.call(BRICK_TONES, o.tone) ? o.tone : 'red';
+  const pal = BRICK_TONES[tone];
+  const bond = (o.bond === 'stretcher' || o.bond === 'garden') ? o.bond : 'english';
+  const mX = Number.isFinite(o.metresX) && o.metresX > 0 ? o.metresX : 10;
+  const mY = Number.isFinite(o.metresY) && o.metresY > 0 ? o.metresY : 6;
+  const relief = Number.isFinite(o.relief) && o.relief > 0 ? o.relief : 1;
+  const seed = Number.isFinite(o.seed) ? (o.seed | 0) : _toneSeed(tone + bond);
+
+  const fx = _fit(mX, SU, 4, 11, 1);
+  const fy = _fit(mY, CU, 12, 20, bond === 'garden' ? 4 : 2);
+  const unitsX = fx.n, nx = fx.r;
+  const coursesY = fy.n, ny = fy.r;
+
+  const key = tone + '|' + bond + '|' + unitsX + '|' + coursesY + '|' + seed + '|' + relief.toFixed(4);
+  let T = _TILE.get(key);
+  if (!T) {
+    if (_TILE.size >= 8) _TILE.clear();     // a caller varying seed per wall
+    T = _buildTile(pal, bond, unitsX, coursesY, seed, relief);
+    _TILE.set(key, T);
+  }
+
+  const map = _finish(new THREE.DataTexture(T.cd, T.cw, T.ch),
+    true, THREE.RepeatWrapping, nx, ny);
+  const normalMap = _finish(new THREE.DataTexture(T.nd, T.cw, T.ch),
+    false, THREE.RepeatWrapping, nx, ny);
+  const roughnessMap = _finish(new THREE.DataTexture(T.rd, T.rw, T.rh),
+    false, THREE.RepeatWrapping, nx, ny);
+
+  let weatherMap = null;
+  if (o.weather !== false) {
+    const W = _buildWeather(pal, mX, mY, seed + 1);
+    weatherMap = _finish(new THREE.DataTexture(W.d, W.w, W.h),
+      true, THREE.ClampToEdgeWrapping, 1, 1);
+  }
+
+  const out = {
+    map, normalMap, roughnessMap, weatherMap,
+    repeat: [nx, ny],
+    weatherGain: WGAIN,
+    applyTo: null,
+  };
+  out.applyTo = material => _applyTo(material, out);
+  return out;
+}
+
+// ===== procedural surface generator: roof =====
+/* =========================================================================
+   roofSheetMaps(opts) -> { map, normalMap, roughnessMap, repeat }
+
+   Procedural trapezoidal metal roof sheeting for MeshStandardMaterial under
+   ACESFilmic + floodlights.
+
+   Texture U runs ALONG THE RUN (along the eaves) and tiles seamlessly.
+   Texture V runs UP THE FALL, v = 0 at the eaves, v = 1 at the ridge, so the
+   ribs run down the fall. Colour and roughness span the whole fall once and
+   clamp, which is what carries the down-the-fall grime gradient. The normal
+   map repeats on its own finer tile (one sheet bay) because the rib profile
+   and the fixings need far more texels than the dirt does.
+   ========================================================================= */
+
+/* ---------- private helpers ---------- */
+
+/* NaN-safe: a NaN option must not propagate into the pixel loops, where it
+   would quietly write a black, mirror-finish map instead of throwing. */
+function _rsClamp(v, a, b) { return v !== v ? a : (v < a ? a : (v > b ? b : v)); }
+function _rsNum(v, d) { const n = Number(v); return (n === n && n !== Infinity && n !== -Infinity) ? n : d; }
+function _rsMix(a, b, t) { return a + (b - a) * t; }
+function _rsFrac(v) { return v - Math.floor(v); }
+function _rsStep(a, b, x) {
+  const d = b - a;
+  const t = _rsClamp(d === 0 ? (x < a ? 0 : 1) : (x - a) / d, 0, 1);
+  return t * t * (3 - 2 * t);
+}
+function _rsPot(v, lo, hi) {
+  const p = 1 << _rsClamp(Math.round(Math.log2(Math.max(1, v))), 0, 13);
+  return Math.min(hi, Math.max(lo, p));
+}
+function _rsFit(w, h, maxPx) {
+  while (w * h > maxPx && (w > 256 || h > 256)) { if (w >= h) w >>= 1; else h >>= 1; }
+  return [Math.max(256, w), Math.max(256, h)];
+}
+function _rsHash(i, j, s) {
+  let h = Math.imul(i | 0, 374761393) ^ Math.imul(j | 0, 668265263) ^ Math.imul(s | 0, 1442695041);
+  h = Math.imul(h ^ (h >>> 15), 1274126177);
+  h ^= h >>> 13;
+  h = Math.imul(h, 1103515245);
+  return (h >>> 0) / 4294967296;
+}
+/* Value noise. x, y are in tile units; nx cells across the tile in x make it
+   exactly periodic in x, which is what keeps the run seamless. Pass a y in
+   bay units with an integer ny to get periodicity up the fall as well. */
+function _rsNoise(x, y, nx, ny, s) {
+  const fx = x * nx, fy = y * ny;
+  const ix = Math.floor(fx), iy = Math.floor(fy);
+  const tx = _rsStep(0, 1, fx - ix), ty = _rsStep(0, 1, fy - iy);
+  const x0 = ((ix % nx) + nx) % nx, x1 = (x0 + 1) % nx;
+  const y0 = ((iy % ny) + ny) % ny, y1 = (y0 + 1) % ny;
+  const a = _rsHash(x0, y0, s), b = _rsHash(x1, y0, s);
+  const c = _rsHash(x0, y1, s), d = _rsHash(x1, y1, s);
+  return (a + (b - a) * tx) * (1 - ty) + (c + (d - c) * tx) * ty;
+}
+function _rsFbm(x, y, nx, ny, s, oct) {
+  let amp = 0.5, sum = 0, norm = 0;
+  for (let i = 0; i < oct; i++) {
+    sum += amp * _rsNoise(x, y, nx << i, Math.max(1, ny << i), s + i * 101);
+    norm += amp; amp *= 0.5;
+  }
+  return sum / norm;
+}
+function _rsSrgbTriple(hex) {
+  let n;
+  if (typeof hex === 'string') {
+    let t = hex.replace('#', '').trim();
+    if (t.length === 3) t = t[0] + t[0] + t[1] + t[1] + t[2] + t[2];
+    n = parseInt(t, 16);
+  } else { n = Math.round(Number(hex)); }
+  if (!isFinite(n) || n < 0) n = 0x9aa0a6;
+  return [((n >> 16) & 255) / 255, ((n >> 8) & 255) / 255, (n & 255) / 255];
+}
+function _rsToLinear(c) { return c <= 0.04045 ? c / 12.92 : Math.pow((c + 0.055) / 1.055, 2.4); }
+
+/* ---------- the generator ---------- */
+
+function roofSheetMaps(opts) {
+  const o = opts || {};
+
+  /* ---- options -------------------------------------------------------- */
+  const baseS  = _rsSrgbTriple(o.baseHex === undefined ? 0x9aa0a6 : o.baseHex);
+  const across = Math.max(2, _rsNum(o.metresAcross, 40));      // along the run  (U)
+  const along  = Math.max(2, _rsNum(o.metresAlong, 18));       // up the fall    (V)
+  const ribAsk = _rsClamp(_rsNum(o.ribPitch, 0.333), 0.10, 1.50);
+  const aged   = _rsClamp(_rsNum(o.aged, 0.5), 0, 1);
+  const detail = _rsClamp(_rsNum(o.detail, 1), 0.4, 1.5);      // texel-density knob
+  const seed   = ((_rsNum(o.seed, 0) | 0) ||
+                 (Math.round(baseS[0] * 255) * 7349 + Math.round(baseS[2] * 255) * 911 + 17)) | 0;
+  /* Albedo remap, now caller-controlled. The default still pulls a very dark
+     or very bright baseHex toward the mid-tone ACES wants, but only just: the
+     floor is low enough that a real roof navy keeps its hue and value. Pass
+     lumFloor: 0, lumCeil: 1, desaturate: 0 to use baseHex exactly as given. */
+  const lumFloor = _rsClamp(_rsNum(o.lumFloor, 0.045), 0, 1);
+  const lumCeil  = Math.max(lumFloor, _rsClamp(_rsNum(o.lumCeil, 0.30), 0.01, 1));
+  const desat    = _rsClamp(_rsNum(o.desaturate, 0.12), 0, 1);
+
+  /* ---- setting-out ----------------------------------------------------
+     The colour tile is a whole number of ribs and the run holds a whole
+     number of tiles, so ribs never jump at a tile edge; the rib pitch is
+     nudged off `ribPitch` by a few percent to make that come out. The normal
+     map uses a quarter-width tile one sheet bay tall. A bay is 3 purlin
+     spacings (5.4 m, the "~6 m" sheet length), so fixing rows and end laps
+     repeat exactly inside it. */
+  const RIBS_TILE = 24, RIBS_DET = 6, SHEET = 3;   // SHEET: ribs per sheet cover
+  const ra    = Math.max(1, Math.round(across / (RIBS_TILE * ribAsk)));
+  const tileU = across / ra;
+  const ribP  = tileU / RIBS_TILE;
+  const tileD = ribP * RIBS_DET;
+  const detRepU = ra * (RIBS_TILE / RIBS_DET);
+  const rb = 1;
+
+  const RIB_H = 0.032;                 // 32 mm rib
+  /* Fractions of the pitch: flat crown, then each angled web. At the default
+     333 mm pitch that is a 63 mm crown, 43 mm webs and a 183 mm pan, i.e. a
+     32/333 trapezoidal deck profile, not a narrow standing rib. The 49 mm
+     washer then sits inside the crown instead of spilling onto the webs. */
+  const CROWN = 0.19, WEB = 0.13;
+  const KNEE = 0.18, MSL = 1 / (1 - KNEE);
+  const PURLIN = 1.8, ROW0 = 0.30;     // fixing lines, first one 0.3 m up from the eaves
+  const BAY = 3 * PURLIN;              // 5.4 m sheet bay: end laps land on a purlin
+  const LAPOFF = ROW0 + 2 * PURLIN;    // first end lap 3.9 m up, then every bay
+  const CAN_A = 0.0075;                // oil-canning amplitude
+  const detRepV = along / BAY;
+
+  /* ---- noise lattices (integer cells keep U, and the bay, periodic) --- */
+  const cells = (len, m) => Math.max(2, Math.round(len / m));
+  const NX_STREAK = cells(tileU, 0.13), NY_STREAK = cells(along, 7.0);
+  const NX_BLOT   = cells(tileU, 0.30), NY_BLOT   = cells(along, 0.45);
+  const NX_BROAD  = cells(tileU, 1.60), NY_BROAD  = cells(along, 2.60);
+  const NX_SCUFF  = cells(tileU, 0.22), NY_SCUFF  = cells(along, 0.90);
+  const NX_CAN    = cells(tileD, 0.50), NY_CAN    = cells(BAY,  0.85);
+  const NX_MIC    = cells(tileD, 0.03), NY_MIC    = cells(BAY,  0.03);
+  const NX_TINT   = RIBS_TILE / SHEET;
+
+  /* ---- rib profile: flat crown, straight angled web, flat valley ------ */
+  const ribAt = (ph) => {
+    const d = ph > 0.5 ? 1 - ph : ph;            // distance from the crown centre
+    const t = (d - CROWN * 0.5) / WEB;
+    if (t <= 0) return 1;
+    if (t >= 1) return 0;
+    if (t < KNEE) return 1 - MSL * t * t / (2 * KNEE);
+    if (t > 1 - KNEE) { const u = 1 - t; return MSL * u * u / (2 * KNEE); }
+    return 1 - MSL * (t - KNEE * 0.5);           // the straight web
+  };
+
+  /* ---- per-row scratch: everything that depends only on the fall ------ */
+  const Y = {
+    vy: 0, yb: 0, down: 0, eaves: 0,
+    dy: 0, row3: 0, rowG: 0,
+    lapH: 0, lapD: 9, lapPool: 0, lapShade: 0
+  };
+  const rowSetup = (ym) => {
+    Y.vy = _rsClamp(ym / along, 0, 1);
+    Y.yb = ym - BAY * Math.floor(ym / BAY);                  // position in the bay
+    Y.down = Math.pow(1 - Y.vy, 1.5);                        // 1 at the eaves
+    Y.eaves = 1 - _rsStep(0.0, 0.5, ym);                     // gutter-line grime
+    const ri = Math.round((ym - ROW0) / PURLIN);
+    Y.rowG = ri;                                             // global fixing row
+    Y.row3 = ((ri % 3) + 3) % 3;                             // and its index in the bay
+    Y.dy = ym - (ROW0 + ri * PURLIN);
+    /* signed distance to the nearest end lap, periodic over the bay, so the
+       lap reads identically in every map */
+    let d = ym - LAPOFF;
+    d -= BAY * Math.floor(d / BAY + 0.5);                     // -> (-BAY/2, BAY/2]
+    Y.lapD = d;
+    Y.lapH = 0.0065 * _rsStep(-0.06, 0.012, d) * (1 - _rsStep(0.05, 0.30, d));
+    Y.lapPool = _rsStep(0.0, 0.09, d) * (1 - _rsStep(0.20, 0.70, d));
+    Y.lapShade = d < 0 ? 1 - _rsStep(0.0, 0.055, -d) : 0;
+  };
+
+  /* ---- fixings -------------------------------------------------------
+     Presence is hashed on the detail tile's period (6 ribs x 3 rows) so the
+     geometry tiles; age, which only colour and roughness use, is hashed on
+     the wider colour tile so the rust blooms do not repeat with it. */
+  const B = { on: 0, r: 9, dx: 0, age: 0, head: 0, wash: 0, dish: 0 };
+  const boltAt = (xm) => {
+    const bx = 2 * ribP * Math.round(xm / (2 * ribP));       // every other rib crown
+    const dx = xm - bx;
+    const ribI = Math.round(bx / ribP);
+    const r6 = ((ribI % RIBS_DET) + RIBS_DET) % RIBS_DET;
+    const r24 = ((ribI % RIBS_TILE) + RIBS_TILE) % RIBS_TILE;
+    const on = _rsHash(r6, Y.row3, seed + 5) > 0.04 ? 1 : 0;
+    const r = Math.sqrt(dx * dx + Y.dy * Y.dy);
+    B.on = on; B.dx = dx; B.r = r;
+    B.age = _rsHash(r24, Y.rowG, seed + 6);
+    B.head = on ? 1 - _rsStep(0.0105, 0.0145, r) : 0;        // hex head
+    B.wash = on ? (1 - _rsStep(0.0205, 0.0245, r)) * _rsStep(0.009, 0.013, r) : 0;
+    B.dish = on ? _rsStep(0.022, 0.032, r) * (1 - _rsStep(0.032, 0.056, r)) : 0;
+  };
+
+  /* ---- height field, metres (periodic in the detail tile and the bay) - */
+  const canAt = (xm) => _rsFbm(xm / tileD, Y.yb / BAY, NX_CAN, NY_CAN, seed + 31, 2) - 0.5;
+  const heightAt = (xm) => {
+    const crown = ribAt(_rsFrac(xm / ribP));
+    let h = crown * RIB_H;
+    if ((((Math.round(xm / ribP) % SHEET) + SHEET) % SHEET) === 0) h += 0.0024 * crown * crown;
+    h += CAN_A * (1 - 0.75 * crown) * canAt(xm);              // pans dish, crowns hold line
+    h += 0.00035 * (_rsNoise(xm / tileD, Y.yb / BAY, NX_MIC, NY_MIC, seed + 71) - 0.5);
+    h += Y.lapH;                                              // end lap steps up
+    boltAt(xm);
+    h += 0.0165 * B.head + 0.0048 * B.wash - 0.0030 * B.dish;
+    return h;
+  };
+
+  /* ---- weathering masks: one source for colour and roughness ---------- */
+  const S = {
+    crown: 0, low: 0, dirt: 0, rust: 0, lichen: 0, stain: 0,
+    ao: 1, scuff: 0, tint: 0, seam: 0
+  };
+  const surface = (xm) => {
+    const ph = _rsFrac(xm / ribP);
+    const crown = ribAt(ph), low = 1 - crown;
+    const un = xm / tileU;
+    const streak = _rsFbm(un, Y.vy, NX_STREAK, NY_STREAK, seed + 11, 3);
+    const blotch = _rsFbm(un, Y.vy, NX_BLOT, NY_BLOT, seed + 23, 2);
+    const broad  = _rsNoise(un, Y.vy, NX_BROAD, NY_BROAD, seed + 37);
+    const dish   = _rsClamp(-canAt(xm) * 2.4, 0, 1);          // pans that hold water
+    boltAt(xm);
+
+    /* dirt and silt: down the fall, in the valleys, washed off the crowns */
+    let dirt = (0.34 + 1.30 * (streak - 0.42)) *
+               (0.26 + 1.05 * Y.down) *
+               (0.22 + 1.05 * low) *
+               (0.45 + 0.85 * aged);
+    dirt = Math.max(dirt, (0.35 + 0.55 * low) * Y.eaves * (0.5 + 0.6 * aged));
+    dirt = Math.max(dirt, 0.55 * Y.lapPool * (0.3 + 0.8 * low) * (0.4 + 0.9 * aged));
+    dirt = _rsClamp(dirt, 0, 1);
+
+    /* rust: bloom round the older fixings, a tail running down the fall from
+       each, cut edges at the laps and the side laps, drip edge at the eaves */
+    let rust = 0;
+    if (B.on) {
+      const old = B.age * B.age;                            // only the older ones bloom
+      const bloom = 0.028 + 0.26 * aged * old;
+      rust = (1 - _rsStep(0.017, bloom, B.r)) * (0.25 + 0.95 * old);
+      if (Y.dy < 0) {                                         // down the fall of the bolt
+        const tail = (1 - _rsStep(0.02, 0.18 + 1.20 * aged * old, -Y.dy)) *
+                     (1 - _rsStep(0.010, 0.040, Math.abs(B.dx)));
+        rust = Math.max(rust, tail * 0.85 * old);
+      }
+    }
+    const seam = ((((Math.round(xm / ribP) % SHEET) + SHEET) % SHEET) === 0 &&
+                  Math.min(ph, 1 - ph) < 0.035) ? 1 : 0;
+    rust = Math.max(rust, (1 - _rsStep(0.0, 0.055, Math.abs(Y.lapD))) *
+                          _rsStep(0.30, 0.62, blotch) * (0.25 + 0.9 * streak));
+    rust = Math.max(rust, seam * 0.5 * (0.2 + 0.9 * streak) * Y.down);
+    rust = Math.max(rust, Y.eaves * _rsStep(0.34, 0.66, blotch) * (0.25 + 0.8 * streak) * low);
+    rust = _rsClamp(rust * (0.25 + 1.05 * aged) * (0.45 + 0.85 * streak), 0, 1);
+
+    /* lichen and water staining: where the fall shallows and water sits */
+    const pool = Math.max(Math.max(Y.lapPool, Y.down * Y.down), Y.eaves * 0.9);
+    const lichen = _rsClamp(_rsStep(0.56, 0.74, blotch) * (0.18 + 0.95 * pool) *
+                   (0.20 + 0.95 * low) * (0.45 + 0.75 * dish) * (0.3 + 0.9 * aged), 0, 1);
+    const stain = _rsClamp(_rsClamp((broad - 0.34) * 1.7, 0, 1) * (0.22 + 0.95 * pool) *
+                  (0.30 + 0.80 * low) * (0.6 + 0.8 * dish), 0, 1);
+
+    /* baked AO (no aoMap: there is no uv2): valley floors, the web/valley
+       junction, under the washers, and the lap lip onto the sheet below */
+    const junction = Math.max(0, 1 - Math.abs(low - 0.14) / 0.17);
+    let ao = 1 - 0.15 * low - 0.17 * junction;
+    if (B.on) ao *= 1 - 0.42 * (_rsStep(0.019, 0.026, B.r) * (1 - _rsStep(0.026, 0.042, B.r)));
+    ao *= 1 - 0.45 * Y.lapShade;
+    ao *= 1 - 0.10 * dish;
+
+    S.crown = crown; S.low = low;
+    S.dirt = dirt; S.rust = rust; S.lichen = lichen; S.stain = stain;
+    S.ao = _rsClamp(ao, 0, 1);
+    S.scuff = _rsNoise(un, Y.vy, NX_SCUFF, NY_SCUFF, seed + 47);
+    S.tint = _rsHash(Math.floor(xm / (SHEET * ribP)) % NX_TINT, 3, seed + 59) - 0.5;
+    S.seam = seam;
+  };
+
+  /* ---- mid-tone albedo, in linear light -------------------------------- */
+  const bl = [_rsToLinear(baseS[0]), _rsToLinear(baseS[1]), _rsToLinear(baseS[2])];
+  const lum0 = 0.2126 * bl[0] + 0.7152 * bl[1] + 0.0722 * bl[2];
+  const tgt = _rsClamp(lum0, lumFloor, lumCeil);
+  const kL = lum0 > 1e-5 ? tgt / lum0 : 1;
+  for (let i = 0; i < 3; i++) bl[i] = _rsMix(bl[i] * kL, tgt, desat);  // weathered mid-tone
+  const DIRT = [0.030, 0.029, 0.026];
+  const RUST_D = [0.055, 0.020, 0.009], RUST_B = [0.280, 0.095, 0.030];
+  const LICH = [0.105, 0.125, 0.070];
+  const ZINC = [0.230, 0.235, 0.240];
+
+  /* sRGB encode through a LUT indexed on sqrt(linear), so the dark end of a
+     navy roof does not band */
+  const LN = 2048, lut = new Uint8Array(LN + 1);
+  for (let i = 0; i <= LN; i++) {
+    const l = (i / LN) * (i / LN);
+    const s = l <= 0.0031308 ? l * 12.92 : 1.055 * Math.pow(l, 1 / 2.4) - 0.055;
+    lut[i] = Math.max(0, Math.min(255, Math.round(s * 255)));
+  }
+  const enc = (v) => lut[Math.round(Math.sqrt(_rsClamp(v, 0, 1)) * LN)];
+
+  /* ---- map sizes (canvas stays at 2 MB; the data maps are typed arrays) */
+  const cSize = _rsFit(_rsPot(tileU * 64 * detail, 256, 2048),
+                       _rsPot(along * 44 * detail, 256, 2048), 512 * 1024);
+  const nSize = _rsFit(_rsPot(tileD * 256 * detail, 256, 2048),
+                       _rsPot(BAY  * 190 * detail, 256, 2048), 512 * 1024);
+  const rSize = _rsFit(_rsPot(tileU * 48 * detail, 256, 1024),
+                       _rsPot(along * 24 * detail, 256, 1024), 512 * 512);
+
+  /* A fixing head is ~30 mm across. Where the map has fewer than a couple of
+     texels for it, fade it out instead of letting it alias into speckle; the
+     normal map keeps the relief and the rust bloom still marks every bolt. */
+  const resFade = (size, texel) => _rsClamp((size / texel - 1.0) / 1.5, 0, 1);
+
+  /* ---- colour map: CanvasTexture, flipY, so canvas row 0 is the ridge -- */
+  const Wc = cSize[0], Hc = cSize[1];
+  const fadeHc = resFade(0.030, along / Hc), fadeWc = resFade(0.049, along / Hc);
+  const cv = document.createElement('canvas');
+  cv.width = Wc; cv.height = Hc;
+  const ctx = cv.getContext('2d');
+  const img = ctx.createImageData(Wc, Hc);
+  const px = img.data;
+  for (let j = 0; j < Hc; j++) {
+    rowSetup(along * (1 - (j + 0.5) / Hc));                   // canvas row 0 -> v = 1
+    for (let i = 0; i < Wc; i++) {
+      surface(tileU * (i + 0.5) / Wc);
+      const bleach = 1 + 0.085 * S.crown - 0.045 * S.low + 0.075 * S.tint;
+      let r = bl[0] * bleach, g = bl[1] * bleach, b = bl[2] * bleach;
+      const dm = 0.62 * S.dirt;
+      r = _rsMix(r, DIRT[0], dm); g = _rsMix(g, DIRT[1], dm); b = _rsMix(b, DIRT[2], dm);
+      const sm = 0.30 * S.stain;
+      r = _rsMix(r, DIRT[0] * 1.5, sm); g = _rsMix(g, DIRT[1] * 1.6, sm); b = _rsMix(b, DIRT[2] * 1.9, sm);
+      const lm = 0.62 * S.lichen;
+      r = _rsMix(r, LICH[0], lm); g = _rsMix(g, LICH[1], lm); b = _rsMix(b, LICH[2], lm);
+      const rt = _rsClamp(0.35 + 0.9 * S.scuff, 0, 1);
+      const rm = 0.90 * S.rust;
+      r = _rsMix(r, _rsMix(RUST_D[0], RUST_B[0], rt), rm);
+      g = _rsMix(g, _rsMix(RUST_D[1], RUST_B[1], rt), rm);
+      b = _rsMix(b, _rsMix(RUST_D[2], RUST_B[2], rt), rm);
+      const hm = 0.85 * B.head * fadeHc + 0.35 * B.wash * fadeWc;   // galvanised fixings
+      r = _rsMix(r, ZINC[0], hm); g = _rsMix(g, ZINC[1], hm); b = _rsMix(b, ZINC[2], hm);
+      const ao = S.ao * (1 - 0.22 * S.seam);
+      const k = (j * Wc + i) * 4;
+      px[k] = enc(r * ao); px[k + 1] = enc(g * ao); px[k + 2] = enc(b * ao); px[k + 3] = 255;
+    }
+  }
+  ctx.putImageData(img, 0, 0);
+  const map = new THREE.CanvasTexture(cv);
+  map.colorSpace = THREE.SRGBColorSpace;
+  map.wrapS = THREE.RepeatWrapping;
+  map.wrapT = THREE.ClampToEdgeWrapping;
+  map.magFilter = THREE.LinearFilter;
+  map.minFilter = THREE.LinearMipmapLinearFilter;
+  map.anisotropy = 8;
+  map.repeat.set(ra, rb);
+  map.needsUpdate = true;
+
+  /* ---- normal map: DataTexture, no flip, row 0 is the bottom of the bay
+     and the whole tile repeats up the fall ------------------------------- */
+  const Wn = nSize[0], Hn = nSize[1];
+  const hbuf = new Float32Array(Wn * Hn);
+  for (let j = 0; j < Hn; j++) {
+    rowSetup(BAY * (j + 0.5) / Hn);
+    const base = j * Wn;
+    for (let i = 0; i < Wn; i++) hbuf[base + i] = heightAt(tileD * (i + 0.5) / Wn);
+  }
+  const nData = new Uint8Array(Wn * Hn * 4);
+  const invX = 1 / (2 * (tileD / Wn)), invY = 1 / (2 * (BAY / Hn));
+  for (let j = 0; j < Hn; j++) {
+    const jd = ((j - 1 + Hn) % Hn) * Wn, ju = ((j + 1) % Hn) * Wn;   // both axes wrap
+    const jc = j * Wn;
+    for (let i = 0; i < Wn; i++) {
+      const il = (i - 1 + Wn) % Wn, ir = (i + 1) % Wn;
+      const nx = -(hbuf[jc + ir] - hbuf[jc + il]) * invX;
+      const ny = -(hbuf[ju + i] - hbuf[jd + i]) * invY;
+      const inv = 1 / Math.sqrt(nx * nx + ny * ny + 1);
+      const k = (jc + i) * 4;
+      /* dither by half a bit: oil canning is only a few LSB and would
+         otherwise terrace into visible contour bands */
+      const dt = _rsHash(i, j, seed + 97) - 0.5;
+      nData[k]     = _rsClamp(Math.round((nx * inv * 0.5 + 0.5) * 255 + dt), 0, 255);
+      nData[k + 1] = _rsClamp(Math.round((ny * inv * 0.5 + 0.5) * 255 + dt), 0, 255);
+      nData[k + 2] = _rsClamp(Math.round((inv * 0.5 + 0.5) * 255 + dt), 0, 255);
+      nData[k + 3] = 255;
+    }
+  }
+  const normalMap = new THREE.DataTexture(nData, Wn, Hn);
+  normalMap.colorSpace = THREE.NoColorSpace;
+  normalMap.wrapS = THREE.RepeatWrapping;
+  normalMap.wrapT = THREE.RepeatWrapping;
+  normalMap.magFilter = THREE.LinearFilter;
+  normalMap.minFilter = THREE.LinearMipmapLinearFilter;
+  normalMap.generateMipmaps = true;
+  normalMap.anisotropy = 8;
+  normalMap.repeat.set(detRepU, detRepV);                     // its own finer tile
+  normalMap.needsUpdate = true;
+
+  /* ---- roughness map: DataTexture, no flip ---------------------------- */
+  const Wr = rSize[0], Hr = rSize[1];
+  const fadeHr = resFade(0.030, along / Hr), fadeWr = resFade(0.049, along / Hr);
+  const rData = new Uint8Array(Wr * Hr * 4);
+  for (let j = 0; j < Hr; j++) {
+    rowSetup(along * (j + 0.5) / Hr);
+    for (let i = 0; i < Wr; i++) {
+      surface(tileU * (i + 0.5) / Wr);
+      let rg = _rsMix(0.46, 0.33, S.crown * 0.85);            // crowns rain-washed, tighter
+      rg += 0.13 * S.crown * (S.scuff - 0.45);                // scuffing on the crowns
+      rg = _rsMix(rg, 0.64, S.low * 0.80);                    // valleys duller
+      rg = _rsMix(rg, 0.80, 0.90 * S.dirt);
+      rg = _rsMix(rg, 0.86, S.lichen);
+      rg = _rsMix(rg, 0.94, S.rust);                          // rust is the roughest thing
+      rg += 0.05 * S.stain + 0.04 * S.seam;
+      rg = _rsMix(rg, 0.36, B.head * 0.85 * fadeHr);
+      rg = _rsMix(rg, 0.72, B.wash * 0.50 * fadeWr);
+      const v = Math.round(_rsClamp(rg, 0.04, 1) * 255);
+      const k = (j * Wr + i) * 4;
+      rData[k] = v; rData[k + 1] = v; rData[k + 2] = v; rData[k + 3] = 255;
+    }
+  }
+  const roughnessMap = new THREE.DataTexture(rData, Wr, Hr);
+  roughnessMap.colorSpace = THREE.NoColorSpace;
+  roughnessMap.wrapS = THREE.RepeatWrapping;
+  roughnessMap.wrapT = THREE.ClampToEdgeWrapping;
+  roughnessMap.magFilter = THREE.LinearFilter;
+  roughnessMap.minFilter = THREE.LinearMipmapLinearFilter;
+  roughnessMap.generateMipmaps = true;
+  roughnessMap.anisotropy = 8;
+  roughnessMap.repeat.set(ra, rb);
+  roughnessMap.needsUpdate = true;
+
+  return { map, normalMap, roughnessMap, repeat: [ra, rb] };
+}
+
+// ===== procedural surface generator: dressing =====
+/* ===========================================================================
+   Pitch-side dressing for the Goodison Park night-match model.
+   Goal nets (stanchion-supported, sagging), corner flags, perimeter
+   advertising hoardings, two dugouts, technical-area markings.
+
+   THREE (r0.170) is expected in scope. No imports, no top-level side effects.
+   All geometry is authored in pitch-data coordinates and pushed through
+   opts.toThree, so the dressing stays registered with the rest of the model
+   whatever that mapping is.
+
+   Everything is built as merged quad soup (one BufferGeometry per material),
+   with hand-written normals and UVs: ~6.6k triangles plus the net lines.
+   =========================================================================== */
+
+/* --- deterministic PRNG (mulberry32) -------------------------------------- */
+function pdRng(seed) {
+  let a = (seed | 0) || 1;
+  return function () {
+    a = (a + 0x6d2b79f5) | 0;
+    let t = Math.imul(a ^ (a >>> 15), 1 | a);
+    t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t;
+    return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
+  };
+}
+
+/* --- tileable fBm value noise, returns Float32Array(size*size) in 0..1 ---- */
+function pdNoiseField(size, cells, octaves, seed) {
+  const out = new Float32Array(size * size);
+  let amp = 1, norm = 0, c = Math.max(2, cells | 0);
+  for (let o = 0; o < octaves; o++) {
+    const rng = pdRng(seed + o * 9173);
+    const g = new Float32Array(c * c);
+    for (let i = 0; i < g.length; i++) g[i] = rng();
+    for (let y = 0; y < size; y++) {
+      const fy = y / size * c, y0 = Math.floor(fy), ty = fy - y0;
+      const sy = ty * ty * (3 - 2 * ty);
+      const r0 = (((y0 % c) + c) % c) * c, r1 = ((((y0 + 1) % c) + c) % c) * c;
+      for (let x = 0; x < size; x++) {
+        const fx = x / size * c, x0 = Math.floor(fx), tx = fx - x0;
+        const sx = tx * tx * (3 - 2 * tx);
+        const c0 = ((x0 % c) + c) % c, c1 = (((x0 + 1) % c) + c) % c;
+        const top = g[r0 + c0] + (g[r0 + c1] - g[r0 + c0]) * sx;
+        const bot = g[r1 + c0] + (g[r1 + c1] - g[r1 + c0]) * sx;
+        out[y * size + x] += amp * (top + (bot - top) * sy);
+      }
+    }
+    norm += amp; amp *= 0.5; c *= 2;
+  }
+  for (let i = 0; i < out.length; i++) out[i] /= norm;
+  return out;
+}
+
+/* --- shared texture plumbing --------------------------------------------- */
+function pdTex(t, srgb, repeat, rx, ry) {
+  t.colorSpace = srgb ? THREE.SRGBColorSpace : THREE.NoColorSpace;
+  t.wrapS = t.wrapT = repeat ? THREE.RepeatWrapping : THREE.ClampToEdgeWrapping;
+  t.repeat.set(rx === undefined ? 1 : rx, ry === undefined ? 1 : ry);
+  t.anisotropy = 8;
+  t.magFilter = THREE.LinearFilter;
+  t.minFilter = THREE.LinearMipmapLinearFilter;
+  t.generateMipmaps = true;
+  t.needsUpdate = true;
+  return t;
+}
+
+/* --- normal map from a procedural height field (DataTexture, NoColorSpace) */
+function pdNormalTex(size, o) {
+  const opt = o || {};
+  const h = pdNoiseField(size, opt.cells || 8, opt.octaves || 3, opt.seed || 7);
+  // directional ribbing / brush marks on top of the noise
+  const rib = opt.rib || 0, ribAmp = opt.ribAmp || 0, ribAxis = opt.ribAxis || 'y';
+  if (rib > 0 && ribAmp > 0) {
+    for (let y = 0; y < size; y++) {
+      for (let x = 0; x < size; x++) {
+        const t = (ribAxis === 'y' ? y : x) / size;
+        h[y * size + x] += ribAmp * Math.sin(t * Math.PI * 2 * rib);
+      }
+    }
+  }
+  const s = opt.strength === undefined ? 1 : opt.strength;
+  const k = s * size / 64;                       // keep slope independent of size
+  const data = new Uint8Array(size * size * 4);
+  for (let y = 0; y < size; y++) {
+    const ym = ((y - 1) + size) % size, yp = (y + 1) % size;
+    for (let x = 0; x < size; x++) {
+      const xm = ((x - 1) + size) % size, xp = (x + 1) % size;
+      const dx = (h[y * size + xp] - h[y * size + xm]) * k;
+      const dy = (h[yp * size + x] - h[ym * size + x]) * k;
+      let nx = -dx, ny = -dy, nz = 1;
+      const l = Math.sqrt(nx * nx + ny * ny + 1) || 1;
+      nx /= l; ny /= l; nz /= l;
+      const i = (y * size + x) * 4;
+      data[i] = Math.round((nx * 0.5 + 0.5) * 255);
+      data[i + 1] = Math.round((ny * 0.5 + 0.5) * 255);
+      data[i + 2] = Math.round((nz * 0.5 + 0.5) * 255);
+      data[i + 3] = 255;
+    }
+  }
+  return pdTex(new THREE.DataTexture(data, size, size), false,
+    true, opt.rx || 1, opt.ry || 1);
+}
+
+/* --- roughness map (DataTexture, NoColorSpace) ----------------------------
+   base roughness + noise, plus optional grime gradient and wiped streaks.   */
+function pdRoughTex(size, o) {
+  const opt = o || {};
+  const n = pdNoiseField(size, opt.cells || 12, opt.octaves || 3, opt.seed || 23);
+  const streak = opt.streaks
+    ? pdNoiseField(size, opt.streakCells || 3, 2, (opt.seed || 23) + 777)
+    : null;
+  const base = opt.base === undefined ? 0.5 : opt.base;
+  const varr = opt.variance === undefined ? 0.2 : opt.variance;
+  const grime = opt.grime || 0;                  // added roughness at v = 0
+  const data = new Uint8Array(size * size * 4);
+  for (let y = 0; y < size; y++) {
+    const v = y / (size - 1);
+    for (let x = 0; x < size; x++) {
+      let r = base + (n[y * size + x] - 0.5) * varr;
+      if (grime) r += grime * Math.pow(1 - v, 2.2);
+      if (streak) {
+        const sv = streak[(y * size + x)] - 0.5;
+        r += sv * (opt.streaks || 0);
+      }
+      r = Math.min(1, Math.max(0.04, r));
+      const i = (y * size + x) * 4, b = Math.round(r * 255);
+      data[i] = b; data[i + 1] = b; data[i + 2] = b; data[i + 3] = 255;
+    }
+  }
+  return pdTex(new THREE.DataTexture(data, size, size), false,
+    true, opt.rx || 1, opt.ry || 1);
+}
+
+/* --- canvas helpers ------------------------------------------------------- */
+function pdRoundRect(g, x, y, w, h, r) {
+  const rr = Math.min(r, Math.abs(w) / 2, Math.abs(h) / 2);
+  g.beginPath();
+  g.moveTo(x + rr, y);
+  g.lineTo(x + w - rr, y);
+  g.quadraticCurveTo(x + w, y, x + w, y + rr);
+  g.lineTo(x + w, y + h - rr);
+  g.quadraticCurveTo(x + w, y + h, x + w - rr, y + h);
+  g.lineTo(x + rr, y + h);
+  g.quadraticCurveTo(x, y + h, x, y + h - rr);
+  g.lineTo(x, y + rr);
+  g.quadraticCurveTo(x, y, x + rr, y);
+  g.closePath();
+  g.fill();
+}
+
+/* --- hoarding albedo atlas: 2 x 4 grid of generic sponsor panels ----------
+   Abstract colour fields and wordmark-shaped blocks only: no real marks, no
+   readable words. Contact occlusion (ground bounce shadow, top rail shadow,
+   panel-end shadow) is baked in because the geometry carries no uv2.        */
+function pdHoardingAtlas() {
+  const W = 1024, H = 512, COLS = 2, ROWS = 4;
+  const cw = W / COLS, ch = H / ROWS;                 // 512 x 128 per cell
+  const cv = document.createElement('canvas');
+  cv.width = W; cv.height = H;
+  const g = cv.getContext('2d');
+  const rng = pdRng(0x60d1507);
+  // mid-tone fields: contrast is left to the normal/roughness maps
+  const field = ['#6f2027', '#1d3b6e', '#15544c', '#7d5212',
+    '#43295c', '#1e5230', '#2a2e35', '#853716'];
+  const ink = ['#e9dcce', '#eef2f7', '#d7e3ea', '#f1e4c6',
+    '#e4dcef', '#dfeee2', '#dde2e9', '#f2e1d0'];
+
+  for (let r = 0; r < ROWS; r++) {
+    for (let col = 0; col < COLS; col++) {
+      const i = r * COLS + col, x0 = col * cw, y0 = r * ch;
+      g.save();
+      g.beginPath(); g.rect(x0, y0, cw, ch); g.clip();
+
+      /* colour field */
+      g.fillStyle = field[i % field.length];
+      g.fillRect(x0, y0, cw, ch);
+
+      /* secondary block: a slab at one end or a diagonal wedge */
+      const form = Math.floor(rng() * 3);
+      g.fillStyle = ink[(i + 3) % ink.length];
+      g.globalAlpha = 0.92;
+      if (form === 0) {
+        g.fillRect(x0, y0, cw * (0.2 + rng() * 0.1), ch);
+      } else if (form === 1) {
+        const wedge = cw * (0.26 + rng() * 0.12);
+        g.beginPath();
+        g.moveTo(x0 + cw, y0);
+        g.lineTo(x0 + cw - wedge, y0);
+        g.lineTo(x0 + cw - wedge * 0.45, y0 + ch);
+        g.lineTo(x0 + cw, y0 + ch);
+        g.closePath(); g.fill();
+      } else {
+        g.globalAlpha = 0.5;
+        for (let s = 0; s < 5; s++) {
+          g.fillRect(x0 + cw * 0.04 + s * 16, y0, 7, ch);
+        }
+      }
+      g.globalAlpha = 1;
+
+      /* abstract "wordmark": a run of rounded blocks, no letterforms */
+      const wmY = y0 + ch * 0.33, wmH = ch * 0.3;
+      let pen = x0 + cw * (form === 0 ? 0.36 : 0.1);
+      const blocks = 4 + Math.floor(rng() * 4);
+      for (let b = 0; b < blocks; b++) {
+        const bw = cw * (0.045 + rng() * 0.085);
+        const bh = wmH * (0.6 + rng() * 0.4);
+        g.fillStyle = b === blocks - 1 ? field[(i + 4) % field.length]
+          : ink[i % ink.length];
+        pdRoundRect(g, pen, wmY + (wmH - bh) * 0.5, bw, bh, Math.min(8, bh * 0.3));
+        pen += bw + cw * 0.018;
+      }
+      /* underline rule */
+      g.fillStyle = ink[i % ink.length];
+      g.globalAlpha = 0.75;
+      g.fillRect(x0 + cw * 0.1, y0 + ch * 0.72, (pen - x0) - cw * 0.1, 4);
+      g.globalAlpha = 1;
+
+      /* graphic mark */
+      const mark = Math.floor(rng() * 4);
+      const mx = x0 + (form === 0 ? cw * 0.1 : cw * 0.88), my = y0 + ch * 0.47;
+      const mr = ch * 0.26;
+      g.fillStyle = ink[(i + 1) % ink.length];
+      g.strokeStyle = ink[(i + 1) % ink.length];
+      if (mark === 0) {
+        g.lineWidth = mr * 0.34;
+        g.beginPath(); g.arc(mx, my, mr * 0.72, 0, Math.PI * 2); g.stroke();
+      } else if (mark === 1) {
+        for (let k = 0; k < 2; k++) {
+          g.lineWidth = mr * 0.26;
+          g.beginPath();
+          g.moveTo(mx - mr * 0.6 + k * mr * 0.5, my - mr * 0.7);
+          g.lineTo(mx + mr * 0.1 + k * mr * 0.5, my);
+          g.lineTo(mx - mr * 0.6 + k * mr * 0.5, my + mr * 0.7);
+          g.stroke();
+        }
+      } else if (mark === 2) {
+        g.beginPath();
+        g.moveTo(mx, my - mr * 0.8);
+        g.lineTo(mx + mr * 0.8, my + mr * 0.6);
+        g.lineTo(mx - mr * 0.8, my + mr * 0.6);
+        g.closePath(); g.fill();
+      } else {
+        for (let k = 0; k < 3; k++) {
+          g.fillRect(mx - mr * 0.7, my - mr * 0.7 + k * mr * 0.55,
+            mr * 1.4 * (1 - k * 0.22), mr * 0.3);
+        }
+      }
+
+      /* baked occlusion: ground bounce shadow, top rail, panel ends */
+      let grad = g.createLinearGradient(0, y0 + ch * 0.6, 0, y0 + ch);
+      grad.addColorStop(0, 'rgba(0,0,0,0)');
+      grad.addColorStop(1, 'rgba(0,0,0,0.42)');
+      g.fillStyle = grad; g.fillRect(x0, y0 + ch * 0.6, cw, ch * 0.4);
+      grad = g.createLinearGradient(0, y0, 0, y0 + ch * 0.14);
+      grad.addColorStop(0, 'rgba(0,0,0,0.3)');
+      grad.addColorStop(1, 'rgba(0,0,0,0)');
+      g.fillStyle = grad; g.fillRect(x0, y0, cw, ch * 0.14);
+      for (const side of [0, 1]) {
+        grad = g.createLinearGradient(x0 + side * cw, 0, x0 + (side ? cw - 26 : 26), 0);
+        grad.addColorStop(0, 'rgba(0,0,0,0.34)');
+        grad.addColorStop(1, 'rgba(0,0,0,0)');
+        g.fillStyle = grad;
+        g.fillRect(x0 + (side ? cw - 26 : 0), y0, 26, ch);
+      }
+
+      /* grain and scuffs */
+      for (let s = 0; s < 420; s++) {
+        const a = rng();
+        g.fillStyle = a > 0.5 ? 'rgba(255,255,255,0.045)' : 'rgba(0,0,0,0.06)';
+        g.fillRect(x0 + rng() * cw, y0 + rng() * ch, 1 + rng() * 3, 1);
+      }
+      g.restore();
+    }
+  }
+  return pdTex(new THREE.CanvasTexture(cv), true, false, 1, 1);
+}
+
+/* --- corner flag fabric --------------------------------------------------- */
+function pdFlagTex() {
+  const S = 256;
+  const cv = document.createElement('canvas');
+  cv.width = S; cv.height = S;
+  const g = cv.getContext('2d');
+  const rng = pdRng(1878);
+  g.fillStyle = '#3c63ae'; g.fillRect(0, 0, S, S);          // royal blue field
+  // CanvasTexture flips y, so the band drawn at the canvas bottom lands on
+  // the hoisted (top) edge of the cloth
+  g.fillStyle = '#e4e9f0';                                   // white band
+  g.fillRect(0, S * 0.66, S, S * 0.34);
+  g.fillStyle = 'rgba(255,255,255,0.14)';
+  for (let i = 0; i < 5; i++) g.fillRect(0, S * (0.34 + i * 0.13), S, 3);
+  /* pole-edge occlusion and a soft shade toward the tip */
+  let grad = g.createLinearGradient(0, 0, S * 0.18, 0);
+  grad.addColorStop(0, 'rgba(0,0,0,0.45)');
+  grad.addColorStop(1, 'rgba(0,0,0,0)');
+  g.fillStyle = grad; g.fillRect(0, 0, S * 0.18, S);
+  grad = g.createLinearGradient(S * 0.6, 0, S, 0);
+  grad.addColorStop(0, 'rgba(0,0,0,0)');
+  grad.addColorStop(1, 'rgba(0,0,0,0.18)');
+  g.fillStyle = grad; g.fillRect(S * 0.6, 0, S * 0.4, S);
+  for (let s = 0; s < 300; s++) {
+    g.fillStyle = rng() > 0.5 ? 'rgba(255,255,255,0.05)' : 'rgba(0,0,0,0.07)';
+    g.fillRect(rng() * S, rng() * S, 1 + rng() * 2, 1);
+  }
+  return pdTex(new THREE.CanvasTexture(cv), true, false, 1, 1);
+}
+
+/* --- quad-soup mesher ----------------------------------------------------
+   Takes P: dataPoint[] -> sceneXYZ[]. Derived normals (quad, box, surface)
+   are computed in scene space from the emitted vertices; normals supplied
+   by the caller in data space (prism, tri) are rotated into scene space
+   through the mapping's own basis, so any rigid data->scene mapping works. */
+function pdMesher(P) {
+  const pos = [], nor = [], uvs = [], idx = [];
+  let count = 0;
+
+  /* the data->scene mapping's basis, sampled once; used to rotate supplied
+     direction vectors. P may translate, so subtract the image of the origin. */
+  const O = P([0, 0, 0]), EX = P([1, 0, 0]), EY = P([0, 1, 0]), EZ = P([0, 0, 1]);
+  const bx = [EX[0] - O[0], EX[1] - O[1], EX[2] - O[2]];
+  const by = [EY[0] - O[0], EY[1] - O[1], EY[2] - O[2]];
+  const bz = [EZ[0] - O[0], EZ[1] - O[1], EZ[2] - O[2]];
+  function dirToScene(d) {
+    const x = bx[0] * d[0] + by[0] * d[1] + bz[0] * d[2];
+    const y = bx[1] * d[0] + by[1] * d[1] + bz[1] * d[2];
+    const z = bx[2] * d[0] + by[2] * d[1] + bz[2] * d[2];
+    const l = Math.sqrt(x * x + y * y + z * z);
+    return l > 1e-9 ? [x / l, y / l, z / l] : [0, 1, 0];
+  }
+
+  function vert(p, n, u, v) {
+    const s = P(p);
+    pos.push(s[0], s[1], s[2]);
+    nor.push(n[0], n[1], n[2]);
+    uvs.push(u, v);
+    return count++;
+  }
+  function faceNormal(a, b, d) {
+    const A = P(a), B = P(b), D = P(d);
+    const ux = B[0] - A[0], uy = B[1] - A[1], uz = B[2] - A[2];
+    const vx = D[0] - A[0], vy = D[1] - A[1], vz = D[2] - A[2];
+    let nx = uy * vz - uz * vy, ny = uz * vx - ux * vz, nz = ux * vy - uy * vx;
+    const l = Math.sqrt(nx * nx + ny * ny + nz * nz);
+    if (!(l > 1e-9)) return [0, 1, 0];
+    return [nx / l, ny / l, nz / l];
+  }
+
+  const api = {
+    /* a,b,c,d wound counter-clockwise seen from the front face */
+    quad(a, b, c, d, r) {
+      const n = faceNormal(a, b, d);
+      const u0 = r ? r[0] : 0, v0 = r ? r[1] : 0, u1 = r ? r[2] : 1, v1 = r ? r[3] : 1;
+      const i0 = vert(a, n, u0, v0), i1 = vert(b, n, u1, v0);
+      const i2 = vert(c, n, u1, v1), i3 = vert(d, n, u0, v1);
+      idx.push(i0, i1, i2, i0, i2, i3);
+      return api;
+    },
+    /* na..nd are direction vectors in DATA space */
+    quadN(a, b, c, d, na, nb, nc, nd, r) {
+      const u0 = r ? r[0] : 0, v0 = r ? r[1] : 0, u1 = r ? r[2] : 1, v1 = r ? r[3] : 1;
+      const i0 = vert(a, dirToScene(na), u0, v0), i1 = vert(b, dirToScene(nb), u1, v0);
+      const i2 = vert(c, dirToScene(nc), u1, v1), i3 = vert(d, dirToScene(nd), u0, v1);
+      idx.push(i0, i1, i2, i0, i2, i3);
+      return api;
+    },
+    /* n, when given, is a direction vector in DATA space */
+    tri(a, b, c, n, r) {
+      const nn = n ? dirToScene(n) : faceNormal(a, b, c);
+      const u0 = r ? r[0] : 0, v0 = r ? r[1] : 0, u1 = r ? r[2] : 1, v1 = r ? r[3] : 1;
+      const i0 = vert(a, nn, u0, v0), i1 = vert(b, nn, u1, v0), i2 = vert(c, nn, u1, v1);
+      idx.push(i0, i1, i2);
+      return api;
+    },
+    /* axis-aligned-in-local-frame box. f(u,m,z) -> data point.
+       (u, m, z) must be right-handed. uvS: metres -> uv scale, or a uv rect. */
+    box(f, u0, u1, m0, m1, z0, z1, uvS) {
+      const p = f;
+      const rect = Array.isArray(uvS) ? uvS : null;
+      const s = Array.isArray(uvS) ? 0 : (uvS === undefined ? 0.5 : uvS);
+      const R = (a0, b0, a1, b1) => rect || [a0 * s, b0 * s, a1 * s, b1 * s];
+      api.quad(p(u1, m0, z0), p(u1, m1, z0), p(u1, m1, z1), p(u1, m0, z1), R(m0, z0, m1, z1));
+      api.quad(p(u0, m1, z0), p(u0, m0, z0), p(u0, m0, z1), p(u0, m1, z1), R(m1, z0, m0, z1));
+      api.quad(p(u1, m1, z0), p(u0, m1, z0), p(u0, m1, z1), p(u1, m1, z1), R(u1, z0, u0, z1));
+      api.quad(p(u0, m0, z0), p(u1, m0, z0), p(u1, m0, z1), p(u0, m0, z1), R(u0, z0, u1, z1));
+      api.quad(p(u0, m0, z1), p(u1, m0, z1), p(u1, m1, z1), p(u0, m1, z1), R(u0, m0, u1, m1));
+      api.quad(p(u0, m1, z0), p(u1, m1, z0), p(u1, m0, z0), p(u0, m0, z0), R(u0, m1, u1, m0));
+      return api;
+    },
+    /* round post / bar between two data points, smooth-shaded, optional caps */
+    prism(p0, p1, r, sides, uvS, capTop) {
+      const ax = [p1[0] - p0[0], p1[1] - p0[1], p1[2] - p0[2]];
+      const len = Math.sqrt(ax[0] * ax[0] + ax[1] * ax[1] + ax[2] * ax[2]) || 1;
+      const A = [ax[0] / len, ax[1] / len, ax[2] / len];
+      const help = Math.abs(A[2]) > 0.9 ? [1, 0, 0] : [0, 0, 1];
+      let U = [A[1] * help[2] - A[2] * help[1],
+        A[2] * help[0] - A[0] * help[2],
+        A[0] * help[1] - A[1] * help[0]];
+      const ul = Math.sqrt(U[0] * U[0] + U[1] * U[1] + U[2] * U[2]) || 1;
+      U = [U[0] / ul, U[1] / ul, U[2] / ul];
+      const Wv = [A[1] * U[2] - A[2] * U[1],
+        A[2] * U[0] - A[0] * U[2],
+        A[0] * U[1] - A[1] * U[0]];
+      const s = uvS === undefined ? 0.5 : uvS;
+      const dirs = [], ring0 = [], ring1 = [];
+      for (let i = 0; i <= sides; i++) {
+        const t = i / sides * Math.PI * 2;
+        const ct = Math.cos(t), st = Math.sin(t);
+        const d = [U[0] * ct + Wv[0] * st, U[1] * ct + Wv[1] * st, U[2] * ct + Wv[2] * st];
+        dirs.push(d);
+        ring0.push([p0[0] + d[0] * r, p0[1] + d[1] * r, p0[2] + d[2] * r]);
+        ring1.push([p1[0] + d[0] * r, p1[1] + d[1] * r, p1[2] + d[2] * r]);
+      }
+      const circ = 2 * Math.PI * r * s;
+      for (let i = 0; i < sides; i++) {
+        api.quadN(ring0[i], ring0[i + 1], ring1[i + 1], ring1[i],
+          dirs[i], dirs[i + 1], dirs[i + 1], dirs[i],
+          [i / sides * circ, 0, (i + 1) / sides * circ, len * s]);
+      }
+      if (capTop) {
+        for (let i = 0; i < sides; i++) {
+          api.tri(p1, ring1[i], ring1[i + 1], A, [0, 0, 1, 1]);
+        }
+      }
+      return api;
+    },
+    /* parametric surface with averaged (smooth) normals; fn(u,v) -> data pt */
+    surface(fn, nu, nv, r) {
+      const u0 = r ? r[0] : 0, v0 = r ? r[1] : 0, u1 = r ? r[2] : 1, v1 = r ? r[3] : 1;
+      const grid = [], sc = [];
+      for (let j = 0; j <= nv; j++) {
+        grid.push([]); sc.push([]);
+        for (let i = 0; i <= nu; i++) {
+          const p = fn(i / nu, j / nv);
+          grid[j].push(p); sc[j].push(P(p));
+        }
+      }
+      const fnorm = [];
+      for (let j = 0; j < nv; j++) {
+        fnorm.push([]);
+        for (let i = 0; i < nu; i++) {
+          const A = sc[j][i], B = sc[j][i + 1], D = sc[j + 1][i];
+          const ux = B[0] - A[0], uy = B[1] - A[1], uz = B[2] - A[2];
+          const vx = D[0] - A[0], vy = D[1] - A[1], vz = D[2] - A[2];
+          fnorm[j].push([uy * vz - uz * vy, uz * vx - ux * vz, ux * vy - uy * vx]);
+        }
+      }
+      const vn = [];
+      for (let j = 0; j <= nv; j++) {
+        vn.push([]);
+        for (let i = 0; i <= nu; i++) {
+          let nx = 0, ny = 0, nz = 0;
+          for (const dj of [-1, 0]) {
+            for (const di of [-1, 0]) {
+              const jj = j + dj, ii = i + di;
+              if (jj < 0 || ii < 0 || jj >= nv || ii >= nu) continue;
+              nx += fnorm[jj][ii][0]; ny += fnorm[jj][ii][1]; nz += fnorm[jj][ii][2];
+            }
+          }
+          const l = Math.sqrt(nx * nx + ny * ny + nz * nz);
+          vn[j].push(l > 1e-9 ? [nx / l, ny / l, nz / l] : [0, 1, 0]);
+        }
+      }
+      const base = count;
+      for (let j = 0; j <= nv; j++) {
+        for (let i = 0; i <= nu; i++) {
+          vert(grid[j][i], vn[j][i],
+            u0 + (u1 - u0) * (i / nu), v0 + (v1 - v0) * (j / nv));
+        }
+      }
+      const row = nu + 1;
+      for (let j = 0; j < nv; j++) {
+        for (let i = 0; i < nu; i++) {
+          const a = base + j * row + i;
+          idx.push(a, a + 1, a + row + 1, a, a + row + 1, a + row);
+        }
+      }
+      return api;
+    },
+    triangles() { return idx.length / 3; },
+    empty() { return idx.length === 0; },
+    geometry() {
+      const g = new THREE.BufferGeometry();
+      g.setAttribute('position', new THREE.Float32BufferAttribute(pos, 3));
+      g.setAttribute('normal', new THREE.Float32BufferAttribute(nor, 3));
+      g.setAttribute('uv', new THREE.Float32BufferAttribute(uvs, 2));
+      g.setIndex(new THREE.BufferAttribute(new Uint32Array(idx), 1));
+      return g;
+    }
+  };
+  return api;
+}
+
+/* ===========================================================================
+   buildPitchDressing
+   =========================================================================== */
+function buildPitchDressing(opts) {
+  const o = opts || {};
+  const pitchW = typeof o.pitchW === 'number' ? o.pitchW : 73.15;
+  const pitchL = typeof o.pitchL === 'number' ? o.pitchL : 109.73;
+  const toThree = typeof o.toThree === 'function'
+    ? o.toThree
+    : function (x, y, z) { return new THREE.Vector3(-y, z, -x); };
+
+  const HL = pitchL / 2, HW = pitchW / 2;
+  const P = p => { const v = toThree(p[0], p[1], p[2]); return [v.x, v.y, v.z]; };
+
+  /* dimensions ------------------------------------------------------------ */
+  const GOAL_W = 7.32, GOAL_H = 2.44, GOAL_HW = GOAL_W / 2;
+  const NET_D_TOP = 1.05;        // depth of the top back bar
+  const NET_Z_TOP = 2.16;        // its height: the stanchion arm rakes back and down
+  const NET_D_GND = 2.0;         // ground bar, ~2 m behind the line
+  const NET_CELL = 0.12;
+
+  const HOARD_H = 0.9;
+  const HOARD_SET_SIDE = 4.0;    // from the touchline
+  const HOARD_SET_END = 5.0;     // from the goal line
+  const HOARD_PITCH = 3.0;       // nominal panel width
+  const HOARD_GAP = 0.045;
+  const HOARD_THICK = 0.08;
+  const HOARD_TILT = Math.tan(8 * Math.PI / 180) * HOARD_H;   // top leans back
+
+  const DUG_X = 9.4;             // dugout centres either side of halfway
+  const DUG_HW = 3.9, DUG_DEPTH = 2.95, DUG_Z = 2.34, DUG_ROOF = 0.15;
+
+  const rng = pdRng(1892);
+
+  /* textures --------------------------------------------------------------
+     Normal-map amplitude is what carries the surface under floodlights, so
+     these run at a real slope (median texel tilt 15-19 deg, not 0-6), at a
+     feature size the mip chain can filter: the finest fBm octave is >= 8 px
+     and the maps are not repeated below ~1 cm per texel, or the standard
+     specular lobe aliases into white sparkle on every panel.               */
+  const texHoard = pdHoardingAtlas();
+  const texFlag = pdFlagTex();
+  const nrmVinyl = pdNormalTex(256, { cells: 8, octaves: 2, strength: 1.2, rib: 16, ribAmp: 0.13, ribAxis: 'y', seed: 11, rx: 2, ry: 1 });
+  const nrmMetal = pdNormalTex(128, { cells: 4, octaves: 2, strength: 1.0, rib: 26, ribAmp: 0.1, ribAxis: 'x', seed: 29, rx: 2, ry: 2 });
+  const nrmCoarse = pdNormalTex(256, { cells: 8, octaves: 3, strength: 2.4, seed: 41, rx: 1, ry: 1 });
+  const nrmFabric = pdNormalTex(128, { cells: 5, octaves: 3, strength: 0.6, rib: 7, ribAmp: 0.2, ribAxis: 'x', seed: 53, rx: 1, ry: 1 });
+  const rghVinyl = pdRoughTex(256, { base: 0.38, variance: 0.3, cells: 9, streaks: 0.22, grime: 0.3, seed: 61, rx: 8, ry: 4 });
+  const rghMetal = pdRoughTex(128, { base: 0.42, variance: 0.26, cells: 11, seed: 67, rx: 2, ry: 2 });
+  const rghCoarse = pdRoughTex(256, { base: 0.8, variance: 0.26, cells: 8, seed: 71, rx: 2, ry: 2 });
+  const rghSeat = pdRoughTex(128, { base: 0.5, variance: 0.3, cells: 16, seed: 83, rx: 1, ry: 1 });
+  const textures = [texHoard, texFlag, nrmVinyl, nrmMetal, nrmCoarse, nrmFabric,
+    rghVinyl, rghMetal, rghCoarse, rghSeat];
+
+  /* materials ------------------------------------------------------------- */
+  const matFrame = new THREE.MeshStandardMaterial({      // painted goal steel
+    color: 0xc9ced3, roughness: 0.46, metalness: 0.12,
+    normalMap: nrmMetal, roughnessMap: rghMetal
+  });
+  const matFace = new THREE.MeshStandardMaterial({       // hoarding graphics
+    color: 0xffffff, map: texHoard, roughness: 0.42, metalness: 0.0,
+    normalMap: nrmVinyl, roughnessMap: rghVinyl,
+    emissive: new THREE.Color(0xffffff), emissiveMap: texHoard, emissiveIntensity: 0.18
+  });
+  const matCarcass = new THREE.MeshStandardMaterial({    // hoarding backs, feet
+    color: 0x34383f, roughness: 0.62, metalness: 0.3,
+    normalMap: nrmMetal, roughnessMap: rghMetal
+  });
+  const matStruct = new THREE.MeshStandardMaterial({     // dugout shell, kerbs
+    color: 0x4e535b, roughness: 0.74, metalness: 0.08,
+    normalMap: nrmCoarse, roughnessMap: rghCoarse
+  });
+  const matSeat = new THREE.MeshStandardMaterial({       // bucket seats
+    color: 0x3a63b4, roughness: 0.52, metalness: 0.0,
+    normalMap: nrmFabric, roughnessMap: rghSeat
+  });
+  const matGlass = new THREE.MeshStandardMaterial({      // dugout perspex
+    color: 0x9fb2c4, roughness: 0.08, metalness: 0.0,
+    transparent: true, opacity: 0.17, side: THREE.DoubleSide
+  });
+  const matFabric = new THREE.MeshStandardMaterial({     // flag cloth
+    color: 0xffffff, map: texFlag, roughness: 0.82, metalness: 0.0,
+    normalMap: nrmFabric, side: THREE.DoubleSide
+  });
+  const matPaint = new THREE.MeshStandardMaterial({      // technical-area lines
+    color: 0xd9dcd8, roughness: 0.88, metalness: 0.0,
+    roughnessMap: rghCoarse,
+    polygonOffset: true, polygonOffsetFactor: -4, polygonOffsetUnits: -4
+  });
+  const matNet = new THREE.LineBasicMaterial({
+    color: 0xcbd4dd, transparent: true, opacity: 0.58, depthWrite: false
+  });
+  const materials = [matFrame, matFace, matCarcass, matStruct, matSeat,
+    matGlass, matFabric, matPaint, matNet];
+
+  /* soups ----------------------------------------------------------------- */
+  const S = {
+    frame: pdMesher(P), face: pdMesher(P), carcass: pdMesher(P),
+    struct: pdMesher(P), seat: pdMesher(P), glass: pdMesher(P),
+    fabric: pdMesher(P), paint: pdMesher(P)
+  };
+  const netPts = [];
+
+  /* local frame helper: U along the run, M away from the pitch, Z up ------
+     (U, M, Z) right-handed, as the box/quad winding assumes.               */
+  function frameAt(ox, oy, nx, ny) {              // n = unit vector toward the pitch
+    const ux = -ny, uy = nx;                      // U = Z x N
+    const mx = -nx, my = -ny;                     // M = -N
+    return (u, m, z) => [ox + ux * u + mx * m, oy + uy * u + my * m, z];
+  }
+  const WORLD = (u, m, z) => [u, m, z];
+
+  /* === goal nets ========================================================= */
+  function buildGoal(s) {
+    const gx = s * HL;
+    const X = d => gx + s * d;                    // depth behind the goal line
+    const m = S.frame;
+
+    /* frame: posts, crossbar, raked stanchion arms, back bars */
+    m.prism([gx, -GOAL_HW, 0], [gx, -GOAL_HW, GOAL_H], 0.06, 12, 0.5, false);
+    m.prism([gx, GOAL_HW, 0], [gx, GOAL_HW, GOAL_H], 0.06, 12, 0.5, false);
+    m.prism([gx, -GOAL_HW - 0.06, GOAL_H], [gx, GOAL_HW + 0.06, GOAL_H], 0.06, 12, 0.5, false);
+    for (const sy of [-1, 1]) {
+      const y = sy * GOAL_HW;
+      m.prism([gx, y, GOAL_H], [X(NET_D_TOP), y, NET_Z_TOP], 0.042, 8, 0.5, true);
+      m.prism([X(NET_D_TOP), y, NET_Z_TOP], [X(NET_D_GND), y, 0.03], 0.038, 8, 0.5, false);
+    }
+    m.prism([X(NET_D_TOP), -GOAL_HW, NET_Z_TOP], [X(NET_D_TOP), GOAL_HW, NET_Z_TOP], 0.032, 8, 0.5, false);
+    m.prism([X(NET_D_GND), -GOAL_HW, 0.03], [X(NET_D_GND), GOAL_HW, 0.03], 0.028, 8, 0.5, false);
+    /* ground pegs holding the back bar down */
+    for (let i = 0; i < 7; i++) {
+      const y = -GOAL_HW + GOAL_W * (i + 0.5) / 7;
+      m.box(WORLD, X(NET_D_GND) - 0.06, X(NET_D_GND) + 0.06,
+        y - 0.035, y + 0.035, 0, 0.1, 0.5);
+    }
+
+    /* net surfaces as a sagging line grid ------------------------------- */
+    const jit = (i, j, k) => {
+      const h = Math.sin(i * 12.9898 + j * 78.233 + k * 37.719 + s * 4.1) * 43758.5453;
+      return (h - Math.floor(h) - 0.5) * 0.012;
+    };
+    function panel(fn, nu, nv) {
+      const g = [];
+      for (let j = 0; j <= nv; j++) {
+        g.push([]);
+        for (let i = 0; i <= nu; i++) {
+          const p = fn(i / nu, j / nv);
+          const inner = i > 0 && i < nu && j > 0 && j < nv ? 1 : 0.25;
+          g[j].push(P([p[0] + jit(i, j, 1) * inner,
+            p[1] + jit(i, j, 2) * inner,
+            p[2] + jit(i, j, 3) * inner]));
+        }
+      }
+      for (let j = 0; j <= nv; j++) {
+        for (let i = 0; i < nu; i++) {
+          netPts.push(g[j][i][0], g[j][i][1], g[j][i][2],
+            g[j][i + 1][0], g[j][i + 1][1], g[j][i + 1][2]);
+        }
+      }
+      for (let i = 0; i <= nu; i++) {
+        for (let j = 0; j < nv; j++) {
+          netPts.push(g[j][i][0], g[j][i][1], g[j][i][2],
+            g[j + 1][i][0], g[j + 1][i][1], g[j + 1][i][2]);
+        }
+      }
+    }
+    const nAcross = Math.round(GOAL_W / NET_CELL);              // 61
+    const ripple = (u, v) => 0.018 * Math.sin(u * Math.PI * 6.0 + v * 2.2);
+
+    /* roof: crossbar -> top back bar, drooping between the stanchions */
+    const roofSlant = Math.hypot(NET_D_TOP, GOAL_H - NET_Z_TOP);
+    panel((u, v) => {
+      const y = -GOAL_HW + GOAL_W * u;
+      const d = NET_D_TOP * v;
+      const droop = 0.1 * Math.sin(Math.PI * u) * Math.sin(Math.PI * v) + ripple(u, v) * 0.5;
+      return [X(d), y, GOAL_H + (NET_Z_TOP - GOAL_H) * v - droop];
+    }, nAcross, Math.max(6, Math.round(roofSlant / NET_CELL)));
+
+    /* back: top back bar -> ground bar, bellied out by the ball and wind */
+    const backSlant = Math.hypot(NET_D_GND - NET_D_TOP, NET_Z_TOP);
+    panel((u, v) => {
+      const y = -GOAL_HW + GOAL_W * u;
+      const belly = (0.11 * Math.sin(Math.PI * u) * Math.sin(Math.PI * Math.pow(v, 0.85))
+        + ripple(u, v));
+      const d = NET_D_TOP + (NET_D_GND - NET_D_TOP) * v + belly;
+      return [X(d), y, NET_Z_TOP * (1 - v)];
+    }, nAcross, Math.max(12, Math.round(backSlant / NET_CELL)));
+
+    /* sides: post / stanchion arm / rear diagonal / ground */
+    for (const sy of [-1, 1]) {
+      panel((u, v) => {
+        const d = u * ((1 - v) * NET_D_GND + v * NET_D_TOP);
+        const z = v * ((1 - u) * GOAL_H + u * NET_Z_TOP);
+        const bulge = sy * (0.055 * Math.sin(Math.PI * Math.pow(u, 0.8)) * Math.sin(Math.PI * v));
+        return [X(d), sy * GOAL_HW + bulge, z];
+      }, Math.max(12, Math.round(NET_D_GND / NET_CELL * 0.9)),
+        Math.max(14, Math.round(GOAL_H / NET_CELL)));
+    }
+  }
+  buildGoal(1); buildGoal(-1);
+
+  /* === corner flags ====================================================== */
+  function buildFlag(sx, sy) {
+    const x = sx * HL, y = sy * HW;
+    const wind = 0.68 + (rng() - 0.5) * 0.5;                  // one breeze, four flags
+    const wx = Math.cos(wind), wy = Math.sin(wind);
+    const lean = 0.05 + rng() * 0.03;
+    const top = [x + wx * lean, y + wy * lean, 1.5];
+    S.frame.prism([x, y, 0.0], top, 0.021, 8, 1.0, true);
+    S.struct.box(WORLD, x - 0.075, x + 0.075, y - 0.075, y + 0.075, -0.01, 0.022, 1.0);
+
+    /* cloth: triangular, rippling, drooping toward the tip */
+    const px = -wy, py = wx;                                   // across the flag plane
+    const len = 0.58, hgt = 0.36, zTop = 1.5 - 0.035;
+    const phase = rng() * 6.28;
+    S.fabric.surface((u, v) => {
+      const chord = hgt * (1 - 0.82 * u);
+      const ripple = 0.032 * Math.sin(u * 6.2 + phase) * u + 0.01 * Math.sin(v * 4 + phase);
+      const d = len * u;
+      return [top[0] + wx * d + px * ripple,
+        top[1] + wy * d + py * ripple,
+        zTop - chord * v - 0.035 * u * u];
+    }, 9, 3, [0, 0, 1, 1]);
+  }
+  buildFlag(1, 1); buildFlag(1, -1); buildFlag(-1, 1); buildFlag(-1, -1);
+
+  /* === perimeter hoardings =============================================== */
+  const ATLAS_COLS = 2, ATLAS_ROWS = 4, ATLAS_N = ATLAS_COLS * ATLAS_ROWS;
+  const INSET_U = 2 / 1024, INSET_V = 2 / 512;                 // kill mip bleed
+  function atlasRect(i) {
+    const c = i % ATLAS_COLS, r = Math.floor(i / ATLAS_COLS) % ATLAS_ROWS;
+    const u0 = c / ATLAS_COLS + INSET_U, u1 = (c + 1) / ATLAS_COLS - INSET_U;
+    const v1 = 1 - r / ATLAS_ROWS - INSET_V, v0 = 1 - (r + 1) / ATLAS_ROWS + INSET_V;
+    return [u0, v0, u1, v1];
+  }
+
+  function hoardingPanel(f, u0, u1, cell, tilt) {
+    const zb = 0.03, zt = zb + Math.sqrt(HOARD_H * HOARD_H - tilt * tilt);
+    const th = HOARD_THICK;
+    const FBL = f(u0, 0, zb), FBR = f(u1, 0, zb);
+    const FTL = f(u0, tilt, zt), FTR = f(u1, tilt, zt);
+    const BBL = f(u0, th, zb), BBR = f(u1, th, zb);
+    const BTL = f(u0, tilt + th, zt), BTR = f(u1, tilt + th, zt);
+    S.face.quad(FBL, FBR, FTR, FTL, atlasRect(cell));          // graphics
+    const c = S.carcass, w = u1 - u0, uv = 0.6;
+    c.quad(BBR, BBL, BTL, BTR, [0, 0, w * uv, HOARD_H * uv]);  // back
+    c.quad(FTL, FTR, BTR, BTL, [0, 0, w * uv, th * uv]);       // top cap
+    c.quad(BBL, BBR, FBR, FBL, [0, 0, w * uv, th * uv]);       // underside
+    c.quad(FBL, FTL, BTL, BBL, [0, 0, HOARD_H * uv, th * uv]); // left edge
+    c.quad(FBR, BBR, BTR, FTR, [0, 0, HOARD_H * uv, th * uv]); // right edge
+    /* rear foot and a short raking strut */
+    const uc = (u0 + u1) * 0.5;
+    c.box(f, uc - 0.3, uc + 0.3, th, th + 0.42, 0, 0.055, 0.6);
+    c.box(f, uc - 0.035, uc + 0.035, th, th + 0.36, 0.0, 0.5, 0.6);
+  }
+
+  /* four runs: n points at the pitch, panels laid along U */
+  const runs = [
+    { ox: 0, oy: HW + HOARD_SET_SIDE, nx: 0, ny: -1, half: HL + HOARD_SET_END - 0.6, main: true },
+    { ox: 0, oy: -(HW + HOARD_SET_SIDE), nx: 0, ny: 1, half: HL + HOARD_SET_END - 0.6 },
+    { ox: HL + HOARD_SET_END, oy: 0, nx: -1, ny: 0, half: HW + HOARD_SET_SIDE - 0.6 },
+    { ox: -(HL + HOARD_SET_END), oy: 0, nx: 1, ny: 0, half: HW + HOARD_SET_SIDE - 0.6 }
+  ];
+  let cellSeq = Math.floor(rng() * ATLAS_N);
+  for (const run of runs) {
+    const f = frameAt(run.ox, run.oy, run.nx, run.ny);
+    const span = run.half * 2;
+    const n = Math.max(1, Math.round(span / HOARD_PITCH));
+    const pitch = span / n;
+    for (let i = 0; i < n; i++) {
+      const u0 = -run.half + i * pitch + HOARD_GAP * 0.5;
+      const u1 = u0 + pitch - HOARD_GAP;
+      /* leave the dugout bays open on the Main Stand side */
+      if (run.main) {
+        const uc = (u0 + u1) * 0.5;
+        if (Math.abs(Math.abs(uc) - DUG_X) < DUG_HW + 0.45) continue;
+      }
+      cellSeq = (cellSeq + 1 + Math.floor(rng() * 3)) % ATLAS_N;
+      const tilt = HOARD_TILT * (0.9 + rng() * 0.2);
+      hoardingPanel(f, u0, u1, cellSeq, tilt);
+    }
+  }
+
+  /* === dugouts =========================================================== */
+  function buildDugout(sx) {
+    /* local frame at the hoarding line, U along +x, M away from the pitch */
+    const f = frameAt(sx * DUG_X, HW + HOARD_SET_SIDE, 0, -1);
+    const st = S.struct, w = DUG_HW;
+    st.box(f, -w - 0.06, w + 0.06, -0.05, DUG_DEPTH, -0.02, 0.14, 0.4);     // slab
+    st.box(f, -w - 0.06, w + 0.06, DUG_DEPTH - 0.2, DUG_DEPTH, 0.14, DUG_Z, 0.4); // back wall
+    st.box(f, -w - 0.06, w + 0.06, -0.02, 0.1, 0.14, 0.34, 0.5);            // front kerb
+    for (const su of [-1, 1]) {
+      st.box(f, su * (w - 0.2), su * (w + 0.06), 0.1, DUG_DEPTH, 0.14, 1.02, 0.4);
+      S.glass.box(f, su * (w - 0.17), su * (w - 0.04), 0.12, DUG_DEPTH - 0.2, 1.02, DUG_Z - 0.06, 0.4);
+      S.frame.prism(f(su * (w - 0.12), -0.22, 0.14), f(su * (w - 0.12), -0.22, DUG_Z),
+        0.05, 10, 0.5, false);                                              // front posts
+    }
+    st.box(f, -w - 0.18, w + 0.18, -0.5, DUG_DEPTH + 0.08, DUG_Z, DUG_Z + DUG_ROOF, 0.35); // roof
+    S.frame.box(f, -w - 0.2, w + 0.2, -0.52, -0.37, DUG_Z - 0.3, DUG_Z, 0.5); // front fascia
+    /* bench: 11 bucket seats facing the pitch */
+    const nSeat = 11, step = (w * 2 - 0.5) / nSeat;
+    for (let i = 0; i < nSeat; i++) {
+      const u = -w + 0.25 + step * (i + 0.5);
+      const hw2 = step * 0.42;
+      S.seat.box(f, u - 0.06, u + 0.06, 1.72, 1.92, 0.14, 0.5, 1.0);        // pedestal
+      S.seat.box(f, u - hw2, u + hw2, 1.48, 2.1, 0.5, 0.6, 1.0);            // cushion
+      S.seat.box(f, u - hw2, u + hw2, 2.1, 2.2, 0.5, 1.08, 1.0);            // back
+    }
+    /* technical-area markings in front: 1 m off the touchline, 1 m either
+       side of the seated area (Law 1) */
+    const tw = 0.1, inner = HW + 1.0, outer = HW + HOARD_SET_SIDE - 0.02;
+    const xl = sx * DUG_X - (w + 1.0), xr = sx * DUG_X + (w + 1.0);
+    const strip = (x0, x1, y0, y1) => S.paint.quad(
+      [x0, y0, 0.016], [x1, y0, 0.016], [x1, y1, 0.016], [x0, y1, 0.016],
+      [0, 0, (x1 - x0) * 0.5, (y1 - y0) * 0.5]);
+    strip(xl - tw * 0.5, xl + tw * 0.5, inner, outer);
+    strip(xr - tw * 0.5, xr + tw * 0.5, inner, outer);
+    strip(xl - tw * 0.5, xr + tw * 0.5, inner, inner + tw);
+  }
+  buildDugout(1); buildDugout(-1);
+
+  /* === assembly ========================================================== */
+  const group = new THREE.Group();
+  group.name = 'pitchDressing';
+
+  function addMesh(soup, material, name, cast, receive) {
+    if (soup.empty()) return null;
+    const mesh = new THREE.Mesh(soup.geometry(), material);
+    mesh.name = name;
+    mesh.castShadow = !!cast;
+    mesh.receiveShadow = !!receive;
+    group.add(mesh);
+    return mesh;
+  }
+  addMesh(S.frame, matFrame, 'goalFrames', true, true);
+  addMesh(S.face, matFace, 'hoardingFaces', true, true);
+  addMesh(S.carcass, matCarcass, 'hoardingCarcass', true, true);
+  addMesh(S.struct, matStruct, 'dugoutShells', true, true);
+  addMesh(S.seat, matSeat, 'dugoutSeats', true, true);
+  addMesh(S.glass, matGlass, 'dugoutGlazing', false, false);
+  addMesh(S.fabric, matFabric, 'cornerFlags', true, true);
+  addMesh(S.paint, matPaint, 'technicalAreas', false, true);
+
+  const netGeom = new THREE.BufferGeometry();
+  netGeom.setAttribute('position', new THREE.Float32BufferAttribute(netPts, 3));
+  const nets = new THREE.LineSegments(netGeom, matNet);
+  nets.name = 'goalNets';
+  nets.castShadow = false;
+  nets.receiveShadow = false;
+  group.add(nets);
+
+  let tris = 0;
+  for (const k in S) tris += S[k].triangles();
+  group.userData.triangles = tris;
+  group.userData.netSegments = netPts.length / 6;
+  group.userData.dispose = function () {
+    group.traverse(obj => { if (obj.geometry) obj.geometry.dispose(); });
+    for (const m of materials) m.dispose();
+    for (const t of textures) t.dispose();
+  };
+  return group;
+}
+
+// Everything above this point runs in milliseconds. Everything below spends
+// several seconds generating textures on the main thread, during which the
+// browser cannot paint. Yield twice so the panel and the notice are on screen
+// first; animate() clears the notice on its own first frame.
+document.getElementById('boot').style.display = 'flex';
+await new Promise(r => requestAnimationFrame(() => requestAnimationFrame(r)));
 
 // ---------------------------------------------------------------------------
 // Pitch: mown stripes, Laws-accurate markings, goal frames, Goodison stands
@@ -325,27 +3745,49 @@ function canvasTex(w, h, draw, repeat) {
   if (repeat) { t.wrapS = t.wrapT = THREE.RepeatWrapping; t.repeat.set(...repeat); }
   return t;
 }
-// mown stripes running across the pitch, as at Goodison
-const grassTex = canvasTex(512, 512, g => {
-  for (let i = 0; i < 16; i++) {
-    g.fillStyle = i % 2 ? '#0d3a1c' : '#114a24';
-    g.fillRect(0, i * 32, 512, 32);
-  }
-});
+// Mown stripes across the pitch, as at Goodison. Real blade lay: the bands
+// alternate in albedo AND in roughness, with a per-band tilt in the normal map,
+// so a stripe survives being lit from four symmetric corners. Goalmouth, centre
+// circle and touchline wear are baked in.
+// layTilt stays at the generator's measured default. Pushed to 0.3 the mean
+// per-band normal tilt wins over the albedo and roughness cues, and from a
+// camera at pitch level the bands read as grey corrugated iron rather than
+// mown grass — the stripe has to come mostly from albedo and sheen.
+const turfSurf = turfMaps({bandCount: 16, wear: 0.5, pitchW: PITCH_W, pitchL: PITCH_L});
+// Grass picks up a specular sheen at a grazing angle, and with fourteen heads
+// on the gantries the generator's 0.72-0.91 roughness let that sheen take over
+// from the two touchline cameras: the bands read as grey corrugated iron
+// rather than grass. Push the whole range toward matte and keep the contrast.
+// three.js reads roughness from the green channel.
+{
+  const d = turfSurf.roughnessMap.image.data;
+  for (let i = 1; i < d.length; i += 4) d[i] = 255 - (255 - d[i]) * 0.55;
+  turfSurf.roughnessMap.needsUpdate = true;
+}
 {
   const apron = new THREE.Mesh(new THREE.PlaneGeometry(PITCH_W + 130, PITCH_L + 140),
-    new THREE.MeshLambertMaterial({color: 0x1a1d22}));
+    new THREE.MeshStandardMaterial({color: 0x15181d, roughness: 0.95, metalness: 0}));
   apron.rotation.x = -Math.PI / 2;
   apron.position.y = -0.06;
+  apron.receiveShadow = true;
   pitch.add(apron);
   // The mown stripes belong to the playing surface and its run-off, not to
   // the concourse: stretching one plane over both left them 11 m wide and out
   // of register with the goal lines.
+  // roughness 1 is load-bearing: three.js MULTIPLIES roughness by the map's
+  // green channel, so anything lower scales the whole map down and flattens
+  // the stripe cue that the rig's specular lobe depends on.
   const m = new THREE.Mesh(new THREE.PlaneGeometry(PITCH_W + 14, PITCH_L + 14),
-    new THREE.MeshLambertMaterial({color: 0xffffff, map: grassTex}));
+    new THREE.MeshStandardMaterial({color: 0xffffff, map: turfSurf.map,
+                                    normalMap: turfSurf.normalMap,
+                                    roughnessMap: turfSurf.roughnessMap,
+                                    roughness: 1, metalness: 0}));
+  m.material.normalScale.set(0.75, 0.75);
   m.rotation.x = -Math.PI / 2;
   m.position.y = -0.02;
+  m.receiveShadow = true;
   pitch.add(m);
+  window.__turfMesh = m;
 }
 
 const lineMat = new THREE.LineBasicMaterial({color: CFG.line});
@@ -388,41 +3830,17 @@ function addArc(cx, cy, r, a0, a1, steps = 48) {
   addArc(0, 0, 0.12, 0, Math.PI * 2, 12);                              // centre spot
 }
 
-// goal frames (both ends) with netting
-function buildGoal(signX) {
-  const grp = new THREE.Group();
-  const postMat = new THREE.MeshBasicMaterial({color: 0xffffff});
-  const hw = CFG.goalW / 2, h = CFG.goalH, gx = signX * PITCH_L / 2;
-  const post = () => new THREE.Mesh(new THREE.CylinderGeometry(0.06, 0.06, h, 10), postMat);
-  for (const s of [1, -1]) {
-    const p = post();
-    p.position.copy(toThree(gx, s * hw, h / 2));
-    grp.add(p);
-  }
-  const bar = new THREE.Mesh(new THREE.CylinderGeometry(0.06, 0.06, CFG.goalW, 10), postMat);
-  bar.rotation.z = Math.PI / 2;
-  bar.position.copy(toThree(gx, 0, h));
-  grp.add(bar);
-  // net: a simple grid plane behind the line
-  const depth = 1.8;
-  const netMat = new THREE.LineBasicMaterial({color: 0x9fb6dd, transparent: true, opacity: 0.35});
-  const seg = [];
-  for (let i = 0; i <= 12; i++) {
-    const y = -hw + (CFG.goalW * i / 12);
-    seg.push(toThree(gx, y, 0), toThree(gx + signX * depth, y, 0));
-    seg.push(toThree(gx, y, h), toThree(gx + signX * depth, y, h * 0.55));
-  }
-  for (let i = 0; i <= 5; i++) {
-    const z = h * i / 5;
-    seg.push(toThree(gx, -hw, z), toThree(gx, hw, z));
-    seg.push(toThree(gx + signX * depth, -hw, z * 0.55),
-             toThree(gx + signX * depth, hw, z * 0.55));
-  }
-  const ng = new THREE.BufferGeometry().setFromPoints(seg);
-  grp.add(new THREE.LineSegments(ng, netMat));
-  return grp;
+// Goal frames and nets, advertising hoardings, dugouts, corner flags and the
+// technical-area markings. Replaces the old builder, which put unlit 0.06 m
+// MeshBasicMaterial posts at exactly these coordinates — keeping both gave
+// coincident surfaces and z-fighting on the two most prominent objects here.
+{
+  const dressing = buildPitchDressing({pitchW: PITCH_W, pitchL: PITCH_L, toThree});
+  // The generator's 0.58 reads as a solid white sheet from behind the goal,
+  // which is where this viewer's default camera sits.
+  dressing.getObjectByName('goalNets').material.opacity = 0.30;
+  pitch.add(dressing);
 }
-pitch.add(buildGoal(1), buildGoal(-1));
 
 // ---------------------------------------------------------------------------
 // Goodison Park, as it stood in 2015/16
@@ -523,6 +3941,11 @@ pitch.add(buildGoal(1), buildGoal(-1));
     const p = [P(f, u, vF, 0), P(f, u, vB, 0), P(f, u, vB, zB), P(f, u, vF, zF)];
     const geo = new THREE.BufferGeometry().setFromPoints([p[0], p[1], p[2], p[0], p[2], p[3]]);
     geo.computeVertexNormals();
+    // Without a uv a textured material samples one texel and the wall comes
+    // back flat. v is normalised on the taller edge so the brick stays square.
+    const Z = Math.max(zF, zB);
+    geo.setAttribute('uv', new THREE.Float32BufferAttribute(
+      [0, 0, 1, 0, 1, zB / Z, 0, 0, 1, zB / Z, 0, zF / Z], 2));
     stands.add(new THREE.Mesh(geo, mat));
   };
 
@@ -545,67 +3968,73 @@ pitch.add(buildGoal(1), buildGoal(-1));
   };
 
   // --- materials ---------------------------------------------------------
-  const plain = c => new THREE.MeshLambertMaterial({color: c, side: THREE.DoubleSide});
-  const roofGrey  = plain(0x9aa0a6);   // galvanised sheeting, Main and Bullens
-  const roofBlue  = plain(0x1e3c78);   // 1980s blue cladding, Gwladys Street
-  const roofUnder = plain(0x2a3142);
-  const brick     = plain(0x8b5a48);
-  const boards    = plain(0xefeae0);   // Leitch's near-white timber boarding
-  const concrete  = plain(0x8e97a6);
-  const glassMat  = plain(0x16233f);   // the Park End's glazed outer face
-  const darkTrim  = plain(0x121a2e);
+  // Lambert has no roughness and no specular, so every one of these surfaces
+  // came back the same dead matte regardless of what it was meant to be:
+  // galvanised sheet, brick and painted timber all read as the same card.
+  const plain = (c, rough = 0.9, metal = 0.0) =>
+    new THREE.MeshStandardMaterial({color: c, roughness: rough, metalness: metal,
+                                    side: THREE.DoubleSide});
+  const roofUnder = plain(0x222838, 0.86, 0.15);
+
+  // Brick and roof sheet are per-panel, not shared: the texture repeat and the
+  // wall-scale weathering both depend on the panel's own metre dimensions, so
+  // one material for every wall would stretch a 0.215 m stretcher across 150 m.
+  // Build these once at scene construction; each is ~90-190 ms.
+  const brickMat = (mx, my, tone = 'red', bond) =>
+    brickMaps({metresX: mx, metresY: my, tone, bond}).applyTo(plain(0xffffff, 1, 0));
+  // metresAcross runs along the eaves, metresAlong is the fall eaves-to-ridge;
+  // band() writes v = 0 at the lower (front) edge, which is the eaves.
+  const roofMat = (across, along, hex, aged = 0.35) => {
+    const r = roofSheetMaps({baseHex: hex, metresAcross: across, metresAlong: along,
+                             ribPitch: 0.333, aged});
+    return new THREE.MeshStandardMaterial({map: r.map, normalMap: r.normalMap,
+      roughnessMap: r.roughnessMap, metalness: 0, roughness: 1,
+      side: THREE.DoubleSide});
+  };
+  const SHEET_GREY = 0x7c838c, SHEET_BLUE = 0x1b3568;
+  const boards    = plain(0xdcd7cb, 0.78, 0.00);   // Leitch's near-white timber boarding
+  const concrete  = plain(0x7d858f, 0.93, 0.00);
+  const glassMat  = new THREE.MeshStandardMaterial({color: 0x101a30, roughness: 0.14,
+                                                    metalness: 0.55, side: THREE.DoubleSide});
+  const darkTrim  = plain(0x0f1626, 0.85, 0.20);
   const trussBlue = new THREE.LineBasicMaterial({color: 0x2f62d8});
   const lampMat   = new THREE.MeshBasicMaterial({color: 0xfdfbf0});
 
-  // Seat field. Row shadows across, seat backs up the rake.
-  const seatCanvas = (hex) => {
-    const t = canvasTex(64, 64, g => {
-      g.fillStyle = hex; g.fillRect(0, 0, 64, 64);
-      g.fillStyle = 'rgba(0,0,0,.42)';
-      for (let y = 0; y < 64; y += 8) g.fillRect(0, y, 64, 2);
-      g.fillStyle = 'rgba(255,255,255,.08)';
-      for (let x = 0; x < 64; x += 4) g.fillRect(x, 0, 1, 64);
-    });
-    return t;
+  // Seat field: moulded tip-up seats, row-step shadow, concrete gangways and
+  // white-seat lettering, all driven off one shared seat table so a seat's
+  // albedo, its bump and its cloth roughness line up exactly. The tile grid is
+  // fitted to each quad, so row depth lands within ~2% across tiers and the
+  // rows line up between decks in the same shot.
+  //
+  // No `roughness:` or `color:` on the material: in r0.170 both MULTIPLY their
+  // map, and the authored values assume the defaults of 1.0 and white.
+  //
+  // Occupancy defaults to a near-full midweek gate. An empty bowl under
+  // floodlights reads as a training ground, and the crowd is most of what
+  // makes a deck look like seating rather than a ramp. ?crowd=0 empties it,
+  // which is also how to see the EFC and EVERTON seat lettering.
+  const CROWD = (() => {
+    const v = new URLSearchParams(location.search).get('crowd');
+    return v === null ? 0.84 : Math.min(1, Math.max(0, parseFloat(v) || 0));
+  })();
+  const _seatCache = new Map();
+  const seatMat = (uLen, vLen, hex, occIn, word) => {
+    const occ = occIn === undefined ? CROWD : occIn;
+    const key = (hex || '#1b3fa0') + '|' + occ + '|' + (word || '') +
+                '|' + uLen.toFixed(2) + '|' + vLen.toFixed(2);
+    let m = _seatCache.get(key);
+    if (m) return m;
+    let sd = 0;
+    for (let i = 0; i < key.length; i++) sd = (Math.imul(sd, 31) + key.charCodeAt(i)) | 0;
+    const d = seatDeckMaps({baseHex: hex || '#1b3fa0', uMetres: uLen, vMetres: vLen,
+                            occupancy: occ, word: word || '', seed: sd >>> 0});
+    m = new THREE.MeshStandardMaterial({map: d.map, normalMap: d.normalMap,
+          roughnessMap: d.roughnessMap, metalness: 0, side: THREE.DoubleSide});
+    _seatCache.set(key, m);
+    return m;
   };
-  const SEAT_SRC = seatCanvas('#1b3fa0');
-  const BENCH_SRC = seatCanvas('#2d4c86');   // Lower Bullens kept timber benches
-  // One source canvas, cloned per tier so each gets its own repeat: a repeat
-  // unit is 6 m of seats along the front and 4 m up the rake.
-  const seatMat = (uLen, vLen, src) => {
-    const t = (src || SEAT_SRC).clone();
-    t.needsUpdate = true;
-    t.wrapS = t.wrapT = THREE.RepeatWrapping;
-    t.repeat.set(Math.max(1, Math.round(uLen / 6)), Math.max(1, Math.round(vLen / 4)));
-    return new THREE.MeshLambertMaterial({map: t, side: THREE.DoubleSide});
-  };
-
-  // Letters picked out in white seats. The canvas is sized to the quad's own
-  // aspect (uLen along the front against the slope length up the rake), or the
-  // glyphs come out stretched when the texture is mapped onto it.
-  const seatWordMat = (word, uLen, slopeLen) => {
-    const a = uLen / slopeLen;
-    const H = Math.round(Math.sqrt(1.2e6 / a)), W = Math.round(a * H);
-    const rows = Math.max(6, Math.round(slopeLen / 0.76));   // 0.76 m per row
-    const cols = Math.max(20, Math.round(uLen / 0.48));      // 0.48 m seat pitch
-    const t = canvasTex(W, H, g => {
-      g.fillStyle = '#1b3fa0'; g.fillRect(0, 0, W, H);
-      g.fillStyle = '#e8eaee';
-      g.font = `bold ${Math.round(H * 0.46)}px Helvetica, Arial, sans-serif`;
-      g.textBaseline = 'middle';
-      const chars = [...word], sp = W * 0.014;
-      const total = chars.reduce((acc, c) => acc + g.measureText(c).width + sp, -sp);
-      let x = (W - total) / 2;
-      for (const c of chars) { g.fillText(c, x, H * 0.5); x += g.measureText(c).width + sp; }
-      // Row gaps and seat backs over the lettering, so it reads as white seats
-      // set into the blue rather than paint on a wall.
-      g.fillStyle = 'rgba(0,0,0,.40)';
-      for (let i = 0; i <= rows; i++) g.fillRect(0, Math.round(i * H / rows), W, Math.max(1, H / 260));
-      g.fillStyle = 'rgba(0,0,0,.14)';
-      for (let i = 0; i <= cols; i++) g.fillRect(Math.round(i * W / cols), 0, 1, H);
-    });
-    return new THREE.MeshLambertMaterial({map: t, side: THREE.DoubleSide});
-  };
+  const seatWordMat = (word, uLen, slopeLen) =>
+    seatMat(uLen, slopeLen, '#1b3fa0', undefined, word);
 
   // Roof fascia boards, sized to the board's own aspect for the same reason.
   const fasciaMat = (text, boardW, boardH) => {
@@ -621,7 +4050,8 @@ pitch.add(buildGoal(1), buildGoal(-1));
       let x = (W - total) / 2;
       for (const c of chars) { g.fillText(c, x, H * 0.48); x += g.measureText(c).width + sp; }
     });
-    return new THREE.MeshLambertMaterial({color: 0xffffff, map: t, side: THREE.DoubleSide});
+    return new THREE.MeshStandardMaterial({color: 0xffffff, map: t, roughness: 0.7,
+                                           metalness: 0.0, side: THREE.DoubleSide});
   };
 
   // Roof columns. The Park End is the only one of the four that was
@@ -652,21 +4082,29 @@ pitch.add(buildGoal(1), buildGoal(-1));
   // footprint runs further towards the Park End than towards Gwladys Street.
   {
     const f = FRAME.main, L = f.u1 - f.u0;
-    band(f, f.v0, 0, 6.0, 1.6, concrete);                       // perimeter wall
-    band(f, 6.0, 1.6, 19.0, 8.0, seatMat(L, 14.5));             // Family Enclosure
+    // The perimeter wall starts at v = 7.2, not at the footprint edge. The
+    // dugouts run from 4.0 to 7.03 m back from the touchline and stand 2.49 m
+    // tall; against the old ramp their floors sat 0.6 m into the concrete and
+    // their roofs came out through the Family Enclosure. The advertising
+    // hoardings, 4.14 m back and 0.92 m tall, were buried to within 0.25 m.
+    // Everything from the touchline to the wall is now flat perimeter track.
+    band(f, 7.2, 0, 7.7, 1.6, concrete);                        // perimeter wall
+    band(f, 7.7, 1.6, 19.0, 8.0, seatMat(L, 13.0));             // Family Enclosure
     band(f, 19.0, 8.0, 19.0, 10.6, boards);                     // balcony face
     band(f, 19.0, 10.6, 32.0, 18.0, seatMat(L, 15));            // middle deck
     band(f, 32.0, 18.0, 32.0, 20.4, darkTrim);                  // the 12 private boxes
     band(f, 32.0, 20.4, 44.0, 27.0, seatMat(L, 13.7));          // Top Balcony
     band(f, 44.0, 27.0, 44.0, 29.0, plain(0x18223c));           // rear wall inside
-    band(f, f.v1, 0, f.v1, 29.0, brick);                        // brick outside
-    band(f, 7.5, 26.0, 55.0, 29.0, roofGrey);                   // roof
+    band(f, f.v1, 0, f.v1, 29.0, brickMat(L, 29.0, 'sooty'));   // brick outside
+    band(f, 7.5, 26.0, 55.0, 29.0, roofMat(L, 47.6, SHEET_GREY, 0.42));
     band(f, 7.8, 25.4, 54.6, 28.4, roofUnder);                  // soffit
     band(f, 7.5, 23.0, 7.5, 26.0, fasciaMat('EVERTON FOOTBALL CLUB', L, 3.0));
-    endWall(f, f.u0, 7.5, 26.0, f.v1, 29.0, brick);
-    endWall(f, f.u1, 7.5, 26.0, f.v1, 29.0, brick);
+    {
+      const ew = brickMat(46.9, 29.0, 'sooty');                 // both ends, one build
+      endWall(f, f.u0, 7.5, 26.0, f.v1, 29.0, ew);
+      endWall(f, f.u1, 7.5, 26.0, f.v1, 29.0, ew);
+    }
     columns(f, 32.0, 25.8, 12, 0.15);                           // slim, front of the Top Balcony
-    for (const s of [-1, 1]) boxAt(f, s * 9.0, 4.4, 1.2, 7.4, 2.4, 2.4, darkTrim);  // dugouts
   }
 
   // --- Bullens Road: paddock + two tiers, Leitch 1926, 10,546 ------------
@@ -680,18 +4118,21 @@ pitch.add(buildGoal(1), buildGoal(-1));
   // took the section nearest the Park End, top to bottom.
   {
     const f = FRAME.bullens, L = f.u1 - f.u0;
-    band(f, f.v0, 0, 5.5, 1.4, concrete);
-    band(f, 5.5, 1.4, 11.5, 6.0, seatMat(L, 7.6, BENCH_SRC));   // Paddock, timber
+    band(f, 4.6, 0, 5.5, 1.4, concrete);                        // clear of the hoardings
+    band(f, 5.5, 1.4, 11.5, 6.0, seatMat(L, 7.6, '#2d4c86'));   // Paddock, timber
     band(f, 11.5, 6.0, 11.5, 7.0, concrete);                    // riser
     band(f, 11.5, 7.0, 11.5, 8.3, boards);                      // Leitch boarding
     letteredTier(f, 'EVERTON', 22.0, 11.5, 8.3, 18.8, 14.0);    // Upper Bullens
     band(f, 18.8, 14.0, 18.8, 15.5, plain(0x18223c));
-    band(f, f.v1, 0, f.v1, 15.5, brick);
-    band(f, 6.5, 15.0, 30.9, 15.5, roofGrey);                   // 1963 umbrella roof
+    band(f, f.v1, 0, f.v1, 15.5, brickMat(L, 15.5, 'red'));
+    band(f, 6.5, 15.0, 30.9, 15.5, roofMat(L, 24.4, SHEET_GREY, 0.48));
     band(f, 6.8, 14.5, 30.5, 15.1, roofUnder);
     band(f, 6.5, 12.2, 6.5, 15.0, fasciaMat('NIL SATIS NISI OPTIMUM', L, 2.8));
-    endWall(f, f.u0, 6.5, 15.0, f.v1, 15.5, brick);
-    endWall(f, f.u1, 6.5, 15.0, f.v1, 15.5, brick);
+    {
+      const ew = brickMat(23.8, 15.5, 'red');
+      endWall(f, f.u0, 6.5, 15.0, f.v1, 15.5, ew);
+      endWall(f, f.u1, 6.5, 15.0, f.v1, 15.5, ew);
+    }
     columns(f, 11.3, 14.8, 15, 0.26);                           // the heavy stanchion grid
     boxAt(f, 10, 7.6, 11.4, 9.0, 1.8, 1.6, darkTrim);           // TV / commentary gantry
     // Leitch's criss-cross, hung just in front of the boarding
@@ -720,7 +4161,7 @@ pitch.add(buildGoal(1), buildGoal(-1));
   // Bullens roof, which is why the north-east corner is the one closed corner.
   {
     const f = FRAME.gwladys, L = f.u1 - f.u0;
-    band(f, f.v0, 0, 7.0, 1.4, concrete);
+    band(f, 5.3, 0, 7.0, 1.4, concrete);                        // clear of the hoardings
     letteredTier(f, 'EFC', 15.0, 7.0, 1.4, 17.0, 7.4);          // lower tier
     band(f, 17.0, 7.4, 17.0, 8.7, boards);
     band(f, 17.0, 8.7, 28.0, 15.0, seatMat(L, 12.7));           // upper tier
@@ -729,12 +4170,18 @@ pitch.add(buildGoal(1), buildGoal(-1));
     // out through it. Take the parapet and end-wall tops off the roof plane.
     const roofZ = v => 16.5 + (15.2 - 16.5) * (v - 6.0) / (48.9 - 6.0);
     band(f, 28.0, 15.0, 28.0, roofZ(28.0), plain(0x18223c));
-    band(f, f.v1, 0, f.v1, roofZ(f.v1), brick);
-    band(f, 6.0, 16.5, 48.9, 15.2, roofBlue);                   // upturned 1987 roof
+    band(f, f.v1, 0, f.v1, roofZ(f.v1), brickMat(L, roofZ(f.v1), 'red'));
+    // Vertices deliberately back to front against the other three roofs. This
+    // one is upturned, so its gutter is the REAR edge at 15.2 m, and that is
+    // where roofSheetMaps puts v = 0 with the laps and the drip detail.
+    band(f, 48.9, 15.2, 6.0, 16.5, roofMat(L, 42.9, SHEET_BLUE, 0.30));
     band(f, 6.3, 15.9, 48.5, 14.8, roofUnder);
     band(f, 6.0, 13.7, 6.0, 16.5, fasciaMat('GWLADYS STREET END', L, 2.8));
-    endWall(f, f.u0, 6.0, 16.5, f.v1, roofZ(f.v1), brick);
-    endWall(f, f.u1, 6.0, 16.5, f.v1, roofZ(f.v1), brick);
+    {
+      const ew = brickMat(42.3, 16.5, 'red');
+      endWall(f, f.u0, 6.0, 16.5, f.v1, roofZ(f.v1), ew);
+      endWall(f, f.u1, 6.0, 16.5, f.v1, roofZ(f.v1), ew);
+    }
     columns(f, 16.8, 16.0, 12, 0.22);
     // plain vertical mullions, the Gwladys variant of the Leitch band
     {
@@ -757,18 +4204,28 @@ pitch.add(buildGoal(1), buildGoal(-1));
     letteredTier(f, 'EFC', 15.0, f.v0, -1.2, 31.0, 14.0);
     band(f, 31.0, 14.0, 31.0, 16.0, plain(0x18223c));
     band(f, f.v1, 0, f.v1, 16.0, glassMat);                     // glazed outer face
-    band(f, 8.0, 15.5, 55.3, 16.0, roofGrey);                   // cantilever, no columns
+    band(f, 8.0, 15.5, 55.3, 16.0, roofMat(L, 47.3, SHEET_GREY, 0.18));
     band(f, 8.3, 15.0, 54.9, 15.6, roofUnder);
     band(f, 8.0, 12.7, 8.0, 15.5, fasciaMat('PARK END', L, 2.8));
-    endWall(f, f.u0, 8.0, 15.5, f.v1, 16.0, brick);
-    endWall(f, f.u1, 8.0, 15.5, f.v1, 16.0, brick);
+    {
+      const ew = brickMat(46.7, 16.0, 'red');
+      endWall(f, f.u0, 8.0, 15.5, f.v1, 16.0, ew);
+      endWall(f, f.u1, 8.0, 15.5, f.v1, 16.0, ew);
+    }
     boxAt(f, 0, 10.5, 12.2, 13.0, 0.7, 3.4, darkTrim);          // scoreboard
   }
 
   // --- south-west stair core and south-east jumbotron --------------------
   // The Main Stand's stair core fills the Park End corner; the Bullens/Park
   // corner stayed an open gap and carried the jumbotron from 2000.
-  boxAt(FRAME.main, FRAME.main.u0 - 11, 28, 10, 20, 40, 20, brick);
+  // BoxGeometry carries six material groups, px nx py ny pz nz, and boxAt
+  // scales (du, dz, dv) = (20, 20, 40): the +/-x faces are 40 x 20 and the
+  // +/-z faces 20 x 20. One material stretches the brick 2x on the latter.
+  {
+    const bLong = brickMat(40, 20, 'sooty'), bSq = brickMat(20, 20, 'sooty');
+    boxAt(FRAME.main, FRAME.main.u0 - 11, 28, 10, 20, 40, 20,
+          [bLong, bLong, bSq, bSq, bSq, bSq]);
+  }
   boxAt(FRAME.park, FRAME.park.u0 + 4, 9.5, 12.5, 9.0, 0.6, 5.2, darkTrim);
 
   // --- floodlights -------------------------------------------------------
@@ -784,20 +4241,133 @@ pitch.add(buildGoal(1), buildGoal(-1));
     }
   }
 
-  // --- outer wall --------------------------------------------------------
-  // Seen only through the open corners, where it stands in for the backs of
-  // the stands and the terraced streets behind them. Kept below the lowest
-  // roof so it never breaks a skyline from inside the bowl.
+  // --- terraced streets --------------------------------------------------
+  // Goodison was landlocked by Victorian terraces on three sides, close enough
+  // that the Main Stand's back wall was the pavement of Goodison Road. A blank
+  // perimeter wall stood in for them and read as one brown slab in free roam.
+  // These are the houses: two staggered rows a side, instanced, 2-up 2-down
+  // with slate roofs and a scatter of lit windows.
+  //
+  // Scene coordinates throughout, not the data frame: the ring is a rectangle
+  // |x| = HW + 58, |z| = HL + 62, and houses run along it.
   {
-    const X = HL + 62, Y = HW + 58, Z = 13;
-    const w = (ax, ay, bx, by) => {
-      const p = [toThree(ax, ay, 0), toThree(bx, by, 0), toThree(bx, by, Z), toThree(ax, ay, Z)];
-      const geo = new THREE.BufferGeometry().setFromPoints([p[0], p[1], p[2], p[0], p[2], p[3]]);
-      geo.computeVertexNormals();
-      stands.add(new THREE.Mesh(geo, brick));
+    const W = 5.6, D = 8.4, H = 7.0;                   // one house, metres
+    const RX = HW + 58, RZ = HL + 62;
+
+    // Front elevation on a 128 x 160 canvas: 5.6 m x 7.0 m, so ~23 px/m.
+    // openings: two windows up, window + door down
+    const OPENINGS = [[14, 18, 38, 46], [74, 18, 38, 46], [14, 92, 38, 46], [78, 100, 30, 60]];
+    // `glow` builds the EMISSIVE map, which must be black everywhere that does
+    // not emit. Painting the brick into it as well made the whole house
+    // self-lit and tinted it orange, instead of just the windows.
+    const face = (lit, glow) => canvasTex(128, 160, g => {
+      g.fillStyle = glow ? '#000000' : '#4e3228';
+      g.fillRect(0, 0, 128, 160);
+      if (!glow) {
+        g.fillStyle = 'rgba(0,0,0,0.30)';
+        for (let y = 0; y < 160; y += 4) g.fillRect(0, y, 128, 1);   // bed joints
+        g.fillStyle = 'rgba(255,255,255,0.05)';
+        for (let y = 0; y < 160; y += 8)
+          for (let x = (y / 8) % 2 ? 0 : 7; x < 128; x += 14) g.fillRect(x, y, 1, 4);
+      }
+      OPENINGS.forEach(([x, y, w, h], i) => {
+        const on = lit && lit.includes(i);
+        if (glow && !on) return;
+        g.fillStyle = on ? '#ffd79a' : '#0e1016';
+        g.fillRect(x, y, w, h);
+        if (on) {                                       // curtain, so it is not a flat block
+          g.fillStyle = 'rgba(90,60,30,0.55)';
+          g.fillRect(x, y, w, Math.round(h * 0.38));
+        }
+        if (glow) return;
+        g.strokeStyle = '#cdc7bb'; g.lineWidth = 2;
+        g.strokeRect(x - 1, y - 1, w + 2, h + 2);
+        if (i < 3) { g.fillStyle = '#cdc7bb'; g.fillRect(x, y + h / 2 - 1, w, 2);
+                     g.fillRect(x + w / 2 - 1, y, 2, h); }
+      });
+    });
+    // Only the emissive map differs between variants, so three materials give
+    // three lighting patterns down the street instead of one repeated house.
+    // One variant with nothing lit, so about a quarter of the street is dark.
+    // Every house showing a light reads as one continuous orange band.
+    const PATTERNS = [[0, 3], [2], [1], []];
+    const base = face(null);
+    const houseMats = PATTERNS.map(pat => new THREE.MeshStandardMaterial({
+      map: base, emissiveMap: pat.length ? face(pat, true) : null,
+      // With no emissiveMap the emissive colour applies to the whole surface,
+      // so the dark variant has to zero the colour, not just drop the map.
+      emissive: pat.length ? 0xffbe72 : 0x000000,
+      emissiveIntensity: 0.55, roughness: 0.95, metalness: 0}));
+    const slate = new THREE.MeshStandardMaterial({color: 0x24282f, roughness: 0.62,
+                                                  metalness: 0.08});
+
+    // Gable prism: ridge along local x, eaves at y = 0, span z = +/-0.5.
+    // Eaves at 0 and ridge at 1 means that placed at y = s.h and scaled 1.9 in
+    // y the eaves land exactly on the wall top; at y = 0.5 they floated 0.95 m
+    // above it and the prism, which has no underside, showed the gap.
+    const roofGeo = (() => {
+      const v = [], f = (a, b, c) => v.push(...a, ...b, ...c);
+      const L  = [-0.5, 0, -0.5], R  = [0.5, 0, -0.5];        // eaves, near
+      const L2 = [-0.5, 0,  0.5], R2 = [0.5, 0,  0.5];        // eaves, far
+      const A  = [-0.5, 1,  0],   B  = [0.5, 1,  0];          // ridge
+      // Wound counter-clockwise seen from OUTSIDE. The slate is FrontSide, so
+      // inward winding culls every face that should be visible and leaves the
+      // roofs reading as dark holes.
+      f(L, B, R); f(L, A, B);                                 // near slope
+      f(L2, R2, A); f(R2, B, A);                              // far slope
+      f(L, L2, A); f(R2, R, B);                               // gable ends
+      const g = new THREE.BufferGeometry();
+      g.setAttribute('position', new THREE.Float32BufferAttribute(v, 3));
+      g.computeVertexNormals();
+      return g;
+    })();
+
+    // Walk the ring. `along` is the axis the street runs on; `out` pushes a row
+    // away from the ground.
+    const slots = [];
+    const run = (axis, fixed, sign) => {
+      const half = axis === 'z' ? RZ : RX;
+      const n = Math.floor((2 * half) / W);
+      for (let row = 0; row < 2; row++) {
+        const off = sign * (3.5 + row * (D + 3.0));
+        for (let i = 0; i < n; i++) {
+          const t = -half + W * (i + 0.5) + (row ? W * 0.5 : 0);
+          if (Math.abs(t) > half - W) continue;
+          const h = H * (0.90 + 0.22 * (((i * 2654435761 + row * 40503) >>> 8) % 100) / 100);
+          slots.push(axis === 'z'
+            ? {x: fixed + off, z: t, rot: Math.PI / 2, h}
+            : {x: t, z: fixed + off, rot: 0, h});
+        }
+      }
     };
-    w( X, -Y,  X,  Y); w(-X, -Y, -X,  Y);
-    w(-X,  Y,  X,  Y); w(-X, -Y,  X, -Y);
+    run('z',  RX,  1); run('z', -RX, -1);
+    run('x',  RZ,  1); run('x', -RZ, -1);
+
+    const boxGeo = new THREE.BoxGeometry(1, 1, 1);
+    const mtx = new THREE.Matrix4(), q = new THREE.Quaternion(), up = new THREE.Vector3(0, 1, 0);
+    // Bucket on a hash of the slot, not on i % 4: a strict cycle repeats the
+    // same lit pattern every fourth house and the street reads as wallpaper.
+    const buckets = PATTERNS.map(() => []);
+    slots.forEach((s, i) => {
+      const h = (Math.imul(i + 1, 2654435761) ^ Math.imul(i + 7, 40503)) >>> 11;
+      buckets[h % buckets.length].push(s);
+    });
+    buckets.forEach((bucket, b) => {
+      const walls = new THREE.InstancedMesh(boxGeo, houseMats[b], bucket.length);
+      const roofs = new THREE.InstancedMesh(roofGeo, slate, bucket.length);
+      walls.castShadow = roofs.castShadow = false;        // nothing of ours lights them
+      walls.receiveShadow = roofs.receiveShadow = false;
+      bucket.forEach((s, i) => {
+        q.setFromAxisAngle(up, s.rot);
+        mtx.compose(new THREE.Vector3(s.x, s.h / 2, s.z), q, new THREE.Vector3(W - 0.1, s.h, D));
+        walls.setMatrixAt(i, mtx);
+        mtx.compose(new THREE.Vector3(s.x, s.h, s.z), q,
+                    new THREE.Vector3(W + 0.25, 1.9, D + 0.35));
+        roofs.setMatrixAt(i, mtx);
+      });
+      walls.instanceMatrix.needsUpdate = roofs.instanceMatrix.needsUpdate = true;
+      stands.add(walls, roofs);
+    });
   }
 
   // --- St Luke the Evangelist -------------------------------------------
@@ -825,7 +4395,15 @@ pitch.add(buildGoal(1), buildGoal(-1));
     stands.add(church);
   }
 
+  // Shadows are what give the bowl depth: roof soffits over the back rows,
+  // the stair core across the Park End, columns striping the decks.
+  stands.traverse(o => {
+    if (!o.isMesh) return;
+    o.castShadow = true;
+    o.receiveShadow = true;
+  });
   pitch.add(stands);
+  window.__stands = stands;
 }
 
 // ---------------------------------------------------------------------------
@@ -1302,8 +4880,10 @@ addEventListener('resize', () => {
 });
 const bgBlack = new THREE.Color(0x000000);
 const bgScene = scene.background.clone();
+let bootEl = document.getElementById('boot');
 function animate() {
   requestAnimationFrame(animate);
+  if (bootEl) { bootEl.remove(); bootEl = null; }
   flyUpdate(); flightsUpdate(); replayUpdate();
   if (!fly.on) controls.update();
   scene.traverse(darken);
